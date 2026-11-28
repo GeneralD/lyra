@@ -105,6 +105,14 @@ Shared conventions:
 - Views do not own business logic. Keep orchestration in Presenters and
   Interactors. The existing rendering-only dependency access patterns may stay,
   but do not add feature logic to SwiftUI views.
+- When launchd owns the daemon -- a `brew services` job that `launchctl print`
+  reports as loaded, asked through the `HomebrewServiceProbe` Support module --
+  `lyra start` / `restart` go through `launchctl kickstart [-k] -p` and
+  `lyra stop` is refused (`StopFailure.managedByHomebrew`), because the job's
+  `KeepAlive` restarts whatever is killed (#385). Decide on *loaded*, never on
+  a plist's presence (`brew services run` loads without a plist; `stop --keep`
+  leaves a plist unloaded). The job labels live only in `HomebrewServiceProbe`.
+  See `docs/ARCHITECTURE.md` (Key Design Decisions, #385).
 - Prefer `let` and functional transforms. Every `var` should have a real reason
   to exist.
 - Name every file under `Sources/` after its main type (#372). A family file

@@ -24,11 +24,14 @@ with the lock race or the service lifecycle by hand.
 ## Why the installed service gets in the way
 
 - The brew service (`sh.brew.lyra`; `homebrew.mxcl.lyra` on older Homebrew) runs under launchd with
-  `KeepAlive = true`. `lyra stop` (pgrep + `SIGTERM`/`SIGKILL`) cannot keep it
+  `KeepAlive = true`. Killing it (`SIGTERM`/`SIGKILL`) cannot keep it
   down — launchd resurrects the brew binary the instant it dies, and the
   resurrected process re-grabs the single-instance flock at
   `~/.cache/lyra/lyra.pid`. The debug `lyra daemon` then loses the race and
-  never starts.
+  never starts. Since #385 `lyra stop` knows this: while launchd has the brew
+  job loaded it sends no signal and refuses, pointing at
+  `brew services stop lyra`; `lyra start` / `lyra restart` ask launchd
+  (`launchctl kickstart`) instead of spawning a second daemon.
 - If both instances *do* run (e.g. with separate lock dirs), **both draw the
   overlay**. Z-order becomes ambiguous — you cannot tell which build you are
   looking at — and `check-overlay.swift` (matches `kCGWindowOwnerName == "lyra"`)
@@ -91,7 +94,9 @@ brew services start lyra                  # only if step 1 showed "started"
   unaffected.
 - **Manual (`lyra start`) installs need no brew commands.** A daemon started
   by `lyra start` (no KeepAlive) is stopped sufficiently by `lyra stop`;
-  restart with `lyra start`. Detect which flavor is running before acting.
+  restart with `lyra start`. Detect which flavor is running before acting —
+  `lyra stop` itself refuses (exit 1) while a brew job is loaded, so it never
+  takes the brew service offline for the verification cycle.
 - **The debug binary is a different path** (`.build/debug/lyra`) than the brew
   binary. It shares the real config and `~/.cache/lyra` (intended — you are
   verifying real behavior), but TCC-gated capabilities granted to the brew

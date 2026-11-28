@@ -7,8 +7,9 @@ public protocol ServiceHandler: Sendable {
     var installReadiness: ServiceInstallReadinessResult { get }
     func install() -> ServiceInstallResult
     /// Removes only lyra's own registration. Returns `.uninstalledKeepingHomebrew` when
-    /// `brew services` also registers lyra; callers must not stop the daemon then, because the
-    /// brew job's KeepAlive relaunches whatever they stop (#382).
+    /// `brew services` also owns lyra's job (its plist is registered or launchd has it loaded,
+    /// #385); callers must not stop the daemon then, because the brew job's KeepAlive
+    /// relaunches whatever they stop (#382).
     func uninstall() -> ServiceUninstallResult
 }
 
