@@ -174,6 +174,21 @@ struct StartCommandTests {
             }
         }
     }
+
+    @Test("a failed launchd kickstart throws ExitCode.failure (#385)")
+    func kickstartFailure() async {
+        await withDependencies {
+            $0.processHandler = StubProcessHandler(
+                startResult: .failure(.kickstartFailed(.exitStatus(113)))
+            )
+            $0.standardOutput = SpyStandardOutput()
+        } operation: {
+            let cmd = StartCommand()
+            await #expect(throws: ExitCode.failure) {
+                try await cmd.run()
+            }
+        }
+    }
 }
 
 // MARK: - StopCommand
@@ -214,6 +229,19 @@ struct StopCommandTests {
             }
         }
     }
+
+    @Test("a daemon managed by brew services throws ExitCode.failure (#385)")
+    func managedByHomebrew() async {
+        await withDependencies {
+            $0.processHandler = StubProcessHandler(stopResult: .failure(.managedByHomebrew))
+            $0.standardOutput = SpyStandardOutput()
+        } operation: {
+            let cmd = StopCommand()
+            await #expect(throws: ExitCode.failure) {
+                try await cmd.run()
+            }
+        }
+    }
 }
 
 // MARK: - RestartCommand
@@ -235,6 +263,19 @@ struct RestartCommandTests {
     func failurePath() async {
         await withDependencies {
             $0.processHandler = StubProcessHandler(restartResult: .failure(.stopFailed))
+            $0.standardOutput = SpyStandardOutput()
+        } operation: {
+            let cmd = RestartCommand()
+            await #expect(throws: ExitCode.failure) {
+                try await cmd.run()
+            }
+        }
+    }
+
+    @Test("a failed launchd kickstart throws ExitCode.failure (#385)")
+    func kickstartFailure() async {
+        await withDependencies {
+            $0.processHandler = StubProcessHandler(restartResult: .failure(.kickstartFailed(.missingPID)))
             $0.standardOutput = SpyStandardOutput()
         } operation: {
             let cmd = RestartCommand()

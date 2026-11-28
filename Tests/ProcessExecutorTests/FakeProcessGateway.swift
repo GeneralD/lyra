@@ -59,6 +59,10 @@ final class FakeProcessGateway: ProcessGateway, @unchecked Sendable {
     var isLocked: Bool { fatalError("unused") }
     func releaseLock() { fatalError("unused") }
     func runLaunchctl(_ arguments: [String]) -> Int32 { fatalError("unused") }
+    func isLaunchdJobLoaded(label: String) -> Bool { fatalError("unused") }
+    func kickstartLaunchdJob(label: String, killRunning: Bool) -> Result<Int32, LaunchdKickstartFailure> {
+        fatalError("unused")
+    }
     func findExecutable(_ name: String) -> String? { fatalError("unused") }
     func run(executable: String, arguments: [String]) -> Int32 { fatalError("unused") }
     func runInteractiveShell(_ command: String) -> Int32 { fatalError("unused") }

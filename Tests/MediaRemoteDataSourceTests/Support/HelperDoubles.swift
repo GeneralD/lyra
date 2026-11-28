@@ -101,6 +101,10 @@ final class StreamingGateway: ProcessGateway, @unchecked Sendable {
     var isLocked: Bool { false }
     func releaseLock() {}
     func runLaunchctl(_ arguments: [String]) -> Int32 { 0 }
+    func isLaunchdJobLoaded(label: String) -> Bool { false }
+    func kickstartLaunchdJob(label: String, killRunning: Bool) -> Result<Int32, LaunchdKickstartFailure> {
+        .failure(.exitStatus(113))
+    }
     func findExecutable(_ name: String) -> String? { nil }
     func run(executable: String, arguments: [String]) -> Int32 {
         lock.withLock {

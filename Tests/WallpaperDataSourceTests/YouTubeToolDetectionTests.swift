@@ -15,6 +15,10 @@ private struct LiveGateway: ProcessGateway {
     var isLocked: Bool { false }
     func releaseLock() {}
     func runLaunchctl(_ arguments: [String]) -> Int32 { 0 }
+    func isLaunchdJobLoaded(label: String) -> Bool { false }
+    func kickstartLaunchdJob(label: String, killRunning: Bool) -> Result<Int32, LaunchdKickstartFailure> {
+        .failure(.exitStatus(113))
+    }
 
     func findExecutable(_ name: String) -> String? {
         let known = ["/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)", "/usr/bin/\(name)", "/bin/\(name)"]

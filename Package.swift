@@ -307,6 +307,7 @@ let package = Package(
                 "WallpaperDataSource",
                 "AudioTapDataSource",
                 "ProcessExecutor",
+                "HomebrewServiceProbe",
                 "SQLiteDataStore",
                 "DarwinGateway",
                 "CoreAudioTapGateway",
@@ -526,6 +527,16 @@ let package = Package(
             ]
         ),
 
+        // ── HomebrewServiceProbe (does brew services own the daemon? #385) ──
+        .target(
+            name: "HomebrewServiceProbe",
+            dependencies: [
+                "Domain",
+                .product(name: "Dependencies", package: "swift-dependencies"),
+                .product(name: "Files", package: "Files"),
+            ]
+        ),
+
         // ── DataStore ──
         .target(
             name: "SQLiteDataStore",
@@ -684,6 +695,14 @@ let package = Package(
             name: "ProcessExecutorTests",
             dependencies: [
                 "ProcessExecutor",
+                "Domain",
+                .product(name: "Dependencies", package: "swift-dependencies"),
+            ]
+        ),
+        .testTarget(
+            name: "HomebrewServiceProbeTests",
+            dependencies: [
+                "HomebrewServiceProbe",
                 "Domain",
                 .product(name: "Dependencies", package: "swift-dependencies"),
             ]

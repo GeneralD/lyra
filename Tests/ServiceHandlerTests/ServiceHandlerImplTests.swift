@@ -16,6 +16,10 @@ private struct StubGateway: ProcessGateway {
     var isLocked: Bool { false }
     func releaseLock() {}
     func runLaunchctl(_ arguments: [String]) -> Int32 { 0 }
+    func isLaunchdJobLoaded(label: String) -> Bool { false }
+    func kickstartLaunchdJob(label: String, killRunning: Bool) -> Result<Int32, LaunchdKickstartFailure> {
+        .failure(.exitStatus(113))
+    }
     func findExecutable(_ name: String) -> String? { executables[name] }
     func run(executable: String, arguments: [String]) -> Int32 { 0 }
     func runInteractiveShell(_ command: String) -> Int32 { 0 }
@@ -28,8 +32,26 @@ private struct StubGateway: ProcessGateway {
     }
 }
 
-/// The plist names `brew services` writes: the current `sh.brew.*` and the legacy `homebrew.mxcl.*`.
-private let homebrewPlistNames = ["sh.brew.lyra.plist", "homebrew.mxcl.lyra.plist"]
+/// A `brew services` probe whose answers a test fixes. Whether the plist is on disk or
+/// launchd has the job loaded is the probe's business (`HomebrewServiceProbeTests`).
+struct StubProbe: HomebrewServiceProbe {
+    var isRegistered = false
+    var loadedLabel: String?
+}
+
+/// Each way `brew services` can own the job: a plist on disk, a job loaded without a plist
+/// (`brew services run`), or both.
+struct HomebrewOwnership: Sendable, CustomTestStringConvertible {
+    let name: String
+    let probe: StubProbe
+    var testDescription: String { name }
+
+    static let all = [
+        HomebrewOwnership(name: "plist only", probe: StubProbe(isRegistered: true, loadedLabel: nil)),
+        HomebrewOwnership(name: "loaded only", probe: StubProbe(isRegistered: false, loadedLabel: "sh.brew.lyra")),
+        HomebrewOwnership(name: "plist and loaded", probe: StubProbe(isRegistered: true, loadedLabel: "sh.brew.lyra")),
+    ]
+}
 
 @Suite("ServiceHandlerImpl", .serialized)
 struct ServiceHandlerImplTests {
@@ -40,43 +62,47 @@ struct ServiceHandlerImplTests {
         private let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lyra-service-test-\(ProcessInfo.processInfo.processIdentifier)/install")
 
-        @Test("returns managedByHomebrew when a brew services plist exists", arguments: homebrewPlistNames)
-        func homebrewManaged(plistName: String) throws {
+        @Test("returns managedByHomebrew and writes nothing when brew services owns the job (#385)", arguments: HomebrewOwnership.all)
+        func homebrewManaged(ownership: HomebrewOwnership) throws {
             let path = tempDir.path
             try createDir(path)
             defer { cleanup(path) }
-            try createFile(at: path, named: plistName)
 
-            withDependencies {
+            let result = withDependencies {
+                $0.homebrewServiceProbe = ownership.probe
                 $0.processGateway = StubGateway()
             } operation: {
-                let handler = ServiceHandlerImpl(launchAgentsPath: path)
-                let result = handler.install()
-                guard case .failure(.managedByHomebrew) = result else {
-                    Issue.record("Expected .managedByHomebrew, got \(result)")
-                    return
-                }
+                ServiceHandlerImpl(launchAgentsPath: path).install()
             }
+            #expect(result == .failure(.managedByHomebrew))
+            #expect(!FileManager.default.fileExists(atPath: "\(path)/com.generald.lyra.plist"))
         }
 
-        @Test("installReadiness refuses when a brew services plist exists", arguments: homebrewPlistNames)
-        func readinessRefusesHomebrew(plistName: String) throws {
+        @Test("installReadiness refuses when brew services owns the job (#385)", arguments: HomebrewOwnership.all)
+        func readinessRefusesHomebrew(ownership: HomebrewOwnership) throws {
             let path = tempDir.path
             try createDir(path)
             defer { cleanup(path) }
-            try createFile(at: path, named: plistName)
 
-            let readiness = ServiceHandlerImpl(launchAgentsPath: path).installReadiness
+            let readiness = withDependencies {
+                $0.homebrewServiceProbe = ownership.probe
+            } operation: {
+                ServiceHandlerImpl(launchAgentsPath: path).installReadiness
+            }
             #expect(readiness == .failure(.managedByHomebrew))
         }
 
-        @Test("installReadiness is ready when no brew services plist exists")
+        @Test("installReadiness is ready when brew services owns nothing")
         func readinessReady() throws {
             let path = tempDir.path
             try createDir(path)
             defer { cleanup(path) }
 
-            let readiness = ServiceHandlerImpl(launchAgentsPath: path).installReadiness
+            let readiness = withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
+            } operation: {
+                ServiceHandlerImpl(launchAgentsPath: path).installReadiness
+            }
             #expect(readiness == .success(.ready))
         }
 
@@ -87,6 +113,7 @@ struct ServiceHandlerImplTests {
             defer { cleanup(path) }
 
             withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
                 $0.processGateway = StubGateway()
             } operation: {
                 let handler = ServiceHandlerImpl(launchAgentsPath: path)
@@ -111,6 +138,7 @@ struct ServiceHandlerImplTests {
 
             let executablePath = "/tmp/lyra"
             withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
                 $0.processGateway = StubGateway()
             } operation: {
                 let handler = ServiceHandlerImpl(
@@ -134,6 +162,7 @@ struct ServiceHandlerImplTests {
             defer { cleanup(path) }
 
             withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
                 $0.processGateway = StubGateway()
             } operation: {
                 let handler = ServiceHandlerImpl(launchAgentsPath: path, executablePath: "/tmp/lyra")
@@ -155,6 +184,7 @@ struct ServiceHandlerImplTests {
             defer { cleanup(path) }
 
             withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
                 $0.processGateway = StubGateway(executables: ["mint": "/opt/homebrew/bin/mint"])
             } operation: {
                 let handler = ServiceHandlerImpl(
@@ -179,6 +209,7 @@ struct ServiceHandlerImplTests {
 
             let executablePath = "/Applications/Lyra.app/Contents/MacOS/lyra"
             withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
                 $0.processGateway = StubGateway(executables: ["lyra": "/usr/local/bin/lyra"])
             } operation: {
                 let handler = ServiceHandlerImpl(
@@ -210,6 +241,7 @@ struct ServiceHandlerImplTests {
             defer { cleanup(path) }
 
             withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
                 $0.processGateway = StubGateway()
             } operation: {
                 let handler = ServiceHandlerImpl(launchAgentsPath: path)
@@ -221,14 +253,16 @@ struct ServiceHandlerImplTests {
             }
         }
 
-        @Test("returns managedByHomebrew when only a brew services plist exists", arguments: homebrewPlistNames)
-        func homebrewManaged(plistName: String) throws {
+        @Test(
+            "returns managedByHomebrew when brew services owns the job and lyra has no LaunchAgent (#385)",
+            arguments: HomebrewOwnership.all)
+        func homebrewManaged(ownership: HomebrewOwnership) throws {
             let path = tempDir.path
             try createDir(path)
             defer { cleanup(path) }
-            try createFile(at: path, named: plistName)
 
             withDependencies {
+                $0.homebrewServiceProbe = ownership.probe
                 $0.processGateway = StubGateway()
             } operation: {
                 let handler = ServiceHandlerImpl(launchAgentsPath: path)
@@ -248,6 +282,7 @@ struct ServiceHandlerImplTests {
             try createFile(at: path, named: "com.generald.lyra.plist")
 
             withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
                 $0.processGateway = StubGateway()
             } operation: {
                 let handler = ServiceHandlerImpl(launchAgentsPath: path)
@@ -264,23 +299,24 @@ struct ServiceHandlerImplTests {
         }
 
         @Test(
-            "removes only lyra's own plist and reports the brew services registration it keeps (#382)",
-            arguments: homebrewPlistNames)
-        func keepsHomebrewRegistration(plistName: String) throws {
+            "removes only lyra's own plist and reports the brew services job it keeps (#382, #385)",
+            arguments: HomebrewOwnership.all)
+        func keepsHomebrewRegistration(ownership: HomebrewOwnership) throws {
             let path = tempDir.path
             try createDir(path)
             defer { cleanup(path) }
             try createFile(at: path, named: "com.generald.lyra.plist")
-            try createFile(at: path, named: plistName)
+            try createFile(at: path, named: "sh.brew.lyra.plist")
 
             let result = withDependencies {
+                $0.homebrewServiceProbe = ownership.probe
                 $0.processGateway = StubGateway()
             } operation: {
                 ServiceHandlerImpl(launchAgentsPath: path).uninstall()
             }
             #expect(result == .success(.uninstalledKeepingHomebrew))
             #expect(!FileManager.default.fileExists(atPath: "\(path)/com.generald.lyra.plist"))
-            #expect(FileManager.default.fileExists(atPath: "\(path)/\(plistName)"))
+            #expect(FileManager.default.fileExists(atPath: "\(path)/sh.brew.lyra.plist"))
         }
 
         @Test("a failed delete is reported as failed even when a brew services plist exists (#382)")
@@ -293,10 +329,10 @@ struct ServiceHandlerImplTests {
                 cleanup(path)
             }
             try createFile(at: path, named: "com.generald.lyra.plist")
-            try createFile(at: path, named: "sh.brew.lyra.plist")
             try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: path)
 
             let result = withDependencies {
+                $0.homebrewServiceProbe = StubProbe(isRegistered: true)
                 $0.processGateway = StubGateway()
             } operation: {
                 ServiceHandlerImpl(launchAgentsPath: path).uninstall()
@@ -320,6 +356,7 @@ struct ServiceHandlerImplTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: path)
 
             withDependencies {
+                $0.homebrewServiceProbe = StubProbe()
                 $0.processGateway = StubGateway()
             } operation: {
                 let handler = ServiceHandlerImpl(launchAgentsPath: path)

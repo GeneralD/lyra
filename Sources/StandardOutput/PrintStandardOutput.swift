@@ -71,6 +71,10 @@ public struct PrintStandardOutput: StandardOutput {
         case .failure(.daemonExitedImmediately): writeError("Failed to start (daemon exited immediately)")
         case .failure(.spawnFailed(let detail)): writeError("Failed to start: \(detail)")
         case .failure(.stopFailed): writeError("Failed to restart (could not stop existing process)")
+        case .failure(.kickstartFailed(.exitStatus(let status))):
+            writeError("Failed to start via launchd (launchctl kickstart exited with status \(status))")
+        case .failure(.kickstartFailed(.missingPID)):
+            writeError("Failed to start via launchd (launchctl kickstart printed no PID)")
         }
     }
 
@@ -79,6 +83,9 @@ public struct PrintStandardOutput: StandardOutput {
         case .success(.stopped): write("Stopped")
         case .success(.notRunning): write("Not running")
         case .failure(.lockReleaseTimedOut): writeError("Stopped (warning: lock release timed out)")
+        case .failure(.managedByHomebrew):
+            writeError(
+                "Managed by brew services, which restarts a stopped daemon. Run 'brew services stop lyra' instead.")
         }
     }
 

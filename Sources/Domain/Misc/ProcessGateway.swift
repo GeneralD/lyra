@@ -22,6 +22,13 @@ public protocol ProcessGateway: Sendable {
     // launchctl
     @discardableResult
     func runLaunchctl(_ arguments: [String]) -> Int32
+    /// Whether launchd has loaded the job `label`, in the `gui/<uid>` domain or, failing
+    /// that, `user/<uid>` (where brew puts jobs under SSH or sudo). A loaded job that is
+    /// not running counts.
+    func isLaunchdJobLoaded(label: String) -> Bool
+    /// `launchctl kickstart -p` of the job `label`, with `-k` (kill the running instance
+    /// first) when `killRunning`. The success value is the PID launchd reports.
+    func kickstartLaunchdJob(label: String, killRunning: Bool) -> Result<Int32, LaunchdKickstartFailure>
 
     // Executable discovery
     func findExecutable(_ name: String) -> String?
@@ -67,6 +74,12 @@ private struct UnimplementedProcessGateway: ProcessGateway {
     var isLocked: Bool { fatalError("ProcessGateway.isLocked not implemented") }
     func releaseLock() { fatalError("ProcessGateway.releaseLock not implemented") }
     func runLaunchctl(_ arguments: [String]) -> Int32 { fatalError("ProcessGateway.runLaunchctl not implemented") }
+    func isLaunchdJobLoaded(label: String) -> Bool {
+        fatalError("ProcessGateway.isLaunchdJobLoaded not implemented")
+    }
+    func kickstartLaunchdJob(label: String, killRunning: Bool) -> Result<Int32, LaunchdKickstartFailure> {
+        fatalError("ProcessGateway.kickstartLaunchdJob not implemented")
+    }
     func findExecutable(_ name: String) -> String? { fatalError("ProcessGateway.findExecutable not implemented") }
     func run(executable: String, arguments: [String]) -> Int32 { fatalError("ProcessGateway.run not implemented") }
     func runInteractiveShell(_ command: String) -> Int32 {
