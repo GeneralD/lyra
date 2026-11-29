@@ -249,6 +249,16 @@ Shared conventions:
   redirect the global executor onto the main actor
   (`uncheckedUseMainSerialExecutor`): the hook is process-wide and stalls
   unrelated targets in the parallel run.
+- A `TestClock` sleep the subject starts behind a hop the test cannot see
+  (a `Task` spawned from a Combine subscription) is advanced only after it
+  has registered: wrap the clock in `RecordingClock` (`Tests/TestSupport`,
+  #387), trigger through `waitForSleep(of:after:)`, and advance
+  `clock.base` by `elapsing(_:)`. `TestClock.advance` yields a fixed number
+  of times before moving `now`, so a `Task.yield()` before it is a guess and
+  a late sleep counts from the new `now` until `.timeLimit`. Read an absence
+  off the recorded outcome (`waitForNoPendingSleeps(of:)`, then
+  `elapsedCount(of:)` / `cancelledCount(of:)`): deterministic after waiting
+  for that sleep's registration, best-effort otherwise.
 - A test double that models time does not sleep either: a probe that never
   answers parks on `suspendUntilCancelled()` (`Tests/TestSupport`, #353) —
   the subject's cancel resumes it with `true`; its own guardrail (default
