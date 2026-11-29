@@ -27,11 +27,13 @@ import Foundation
 /// rare but real: with `TASK_MEGA_YIELD_COUNT=0` (no yield before `advance` looks) and the
 /// machine saturated, the advance ran first in 2 of 10 runs (#387). What happens then is
 /// decided by the deadline the sleep carries: a `TestClock` suspends a sleep whose
-/// deadline *equals* `now` and never wakes it, but returns at once for one strictly behind
-/// `now`. So advance by `elapsing(_:)` — a step past the length — and a sleep that lands
-/// late is finished by its own arrival instead of waiting for an advance that never comes.
-/// The length stays pinned by the recording (`waitForSleep(of:after:)` matches it exactly),
-/// so the step loosens nothing the test asserts.
+/// deadline *equals* `now` until the next advance (`advance(by: .zero)` would do), but
+/// returns at once for one strictly behind `now`. A test that is waiting for that sleep's
+/// result cannot issue the next advance, so the sleep is as good as stuck. So advance by
+/// `elapsing(_:)` — a step past the length — and a sleep that lands late is finished by its
+/// own arrival instead of waiting for an advance that never comes. The length stays pinned
+/// by the recording (`waitForSleep(of:after:)` matches it exactly), so the step loosens
+/// nothing the test asserts.
 ///
 /// How each sleep *ended* is on record too — it ran out (`elapsedCount(of:)`) or was
 /// cancelled (`cancelledCount(of:)`) — because "nothing woke the timer" is an absence a
@@ -42,6 +44,14 @@ import Foundation
 /// before the subject resumes, so it is already there by the time anything the subject does
 /// next could be observed.
 ///
+/// Reading an *absence* off the recording reaches only the sleeps that are on record. A
+/// sleep the subject has spawned but that has not called `sleep` yet is on nobody's books,
+/// so with none recorded `waitForNoPendingSleeps(of:)` returns at once and
+/// `elapsedCount(of:)` is trivially `0`. A check built on them is therefore deterministic
+/// only when the test first waited for the sleep it is about (`waitForSleep(of:after:)`),
+/// and best-effort when it cannot — a regression that arms a timer is caught unless the
+/// timer's task is scheduled later than the check reads. It never fails on correct code.
+///
 /// A request from a task that is already cancelled is not recorded: the base clock throws
 /// `CancellationError` for it without suspending, so it is never a sleep a test could
 /// advance, and recording it would let a stale sleep that registers late satisfy a later
@@ -49,42 +59,14 @@ import Foundation
 ///
 /// Built on the standard library's `Clock` alone, so `TestSupport` takes no dependency on
 /// swift-clocks: the suites that use it pass a `TestClock<Duration>` as the base.
-public struct RecordingClock<Base: Clock>: Clock where Base.Duration == Swift.Duration {
+public struct RecordingClock<Base: Clock> where Base.Duration == Swift.Duration {
     /// The clock that actually keeps time — a test advances this one.
     public let base: Base
 
     private let log = Collector<Entry>()
 
-    /// One step in a sleep's life, with the length the sleep was asked for.
-    private struct Entry: Sendable {
-        enum Phase: Sendable { case requested, elapsed, cancelled }
-
-        let phase: Phase
-        let length: Swift.Duration
-    }
-
     public init(_ base: Base) {
         self.base = base
-    }
-
-    public var now: Base.Instant { base.now }
-
-    public var minimumResolution: Swift.Duration { base.minimumResolution }
-
-    public func sleep(until deadline: Base.Instant, tolerance: Swift.Duration?) async throws {
-        guard !Task.isCancelled else {
-            // Not recorded: the base clock throws for it without suspending (see above).
-            return try await base.sleep(until: deadline, tolerance: tolerance)
-        }
-        let length = base.now.duration(to: deadline)
-        log.append(Entry(phase: .requested, length: length))
-        do {
-            try await base.sleep(until: deadline, tolerance: tolerance)
-            log.append(Entry(phase: .elapsed, length: length))
-        } catch {
-            log.append(Entry(phase: .cancelled, length: length))
-            throw error
-        }
     }
 
     /// The length of every sleep requested so far, in arrival order.
@@ -111,7 +93,7 @@ public struct RecordingClock<Base: Clock>: Clock where Base.Duration == Swift.Du
     /// and returns whether they have — `false` only when the wait was cancelled first.
     /// No deadline: the suite's `.timeLimit` reports a sleep that never comes.
     public func waitForSleeps(of duration: Swift.Duration, count: Int) async -> Bool {
-        await log.settle { Self.count(.requested, of: duration, in: $0) >= count }
+        await log.settle { entryCount(.requested, of: duration, in: $0) >= count }
         return sleepCount(of: duration) >= count
     }
 
@@ -121,29 +103,29 @@ public struct RecordingClock<Base: Clock>: Clock where Base.Duration == Swift.Du
     /// an event: a timer the subject dropped ends in a cancellation and one it kept ends
     /// when the clock is advanced past it, and either way the outcome is on record before
     /// the test reads it (`elapsedCount(of:)`), with no emission left to race.
+    ///
+    /// Only sleeps already on record count: with none recorded it returns `true` at once, so
+    /// it proves nothing about a sleep that has not yet been requested.
     public func waitForNoPendingSleeps(of duration: Swift.Duration) async -> Bool {
         let ended: @Sendable ([Entry]) -> Bool = { entries in
-            Self.count(.requested, of: duration, in: entries)
-                == Self.count(.elapsed, of: duration, in: entries)
-                + Self.count(.cancelled, of: duration, in: entries)
+            entryCount(.requested, of: duration, in: entries)
+                == entryCount(.elapsed, of: duration, in: entries)
+                + entryCount(.cancelled, of: duration, in: entries)
         }
         await log.settle(until: ended)
         return ended(log.values)
     }
 
     private func count(_ phase: Entry.Phase, of duration: Swift.Duration) -> Int {
-        Self.count(phase, of: duration, in: log.values)
-    }
-
-    private static func count(_ phase: Entry.Phase, of duration: Swift.Duration, in entries: [Entry]) -> Int {
-        entries.filter { $0.phase == phase && $0.length == duration }.count
+        entryCount(phase, of: duration, in: log.values)
     }
 
     /// The distance to advance the base clock so a sleep of `duration` runs out even if it
     /// reaches the base clock after the advance — one millisecond past its deadline, since
-    /// landing exactly on the deadline leaves a late sleep suspended for good (see the type
-    /// documentation). Use it for the advance that is meant to wake that sleep; an advance
-    /// that is meant to leave it pending stays short of `duration` on purpose.
+    /// landing exactly on the deadline leaves a late sleep suspended until the next advance,
+    /// which a test waiting on that sleep never issues (see the type documentation). Use it
+    /// for the advance that is meant to wake that sleep; an advance that is meant to leave it
+    /// pending stays short of `duration` on purpose.
     public func elapsing(_ duration: Swift.Duration) -> Swift.Duration {
         duration + .milliseconds(1)
     }
@@ -157,4 +139,39 @@ public struct RecordingClock<Base: Clock>: Clock where Base.Duration == Swift.Du
         trigger()
         return await waitForSleeps(of: duration, count: before + 1)
     }
+}
+
+extension RecordingClock: Clock {
+    public var now: Base.Instant { base.now }
+
+    public var minimumResolution: Swift.Duration { base.minimumResolution }
+
+    public func sleep(until deadline: Base.Instant, tolerance: Swift.Duration?) async throws {
+        guard !Task.isCancelled else {
+            // Not recorded: the base clock throws for it without suspending (see above).
+            return try await base.sleep(until: deadline, tolerance: tolerance)
+        }
+        let length = base.now.duration(to: deadline)
+        log.append(Entry(phase: .requested, length: length))
+        do {
+            try await base.sleep(until: deadline, tolerance: tolerance)
+            log.append(Entry(phase: .elapsed, length: length))
+        } catch {
+            log.append(Entry(phase: .cancelled, length: length))
+            throw error
+        }
+    }
+}
+
+/// One step in a sleep's life, with the length the sleep was asked for.
+private struct Entry: Sendable {
+    enum Phase: Sendable { case requested, elapsed, cancelled }
+
+    let phase: Phase
+    let length: Swift.Duration
+}
+
+/// How many entries of `phase` were recorded for a sleep of exactly `duration`.
+private func entryCount(_ phase: Entry.Phase, of duration: Swift.Duration, in entries: [Entry]) -> Int {
+    entries.filter { $0.phase == phase && $0.length == duration }.count
 }

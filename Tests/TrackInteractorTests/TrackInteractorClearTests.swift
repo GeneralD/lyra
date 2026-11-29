@@ -107,13 +107,6 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 
 // MARK: - Helpers
 
-/// The interactor's two timers, as the clock sees them: the debounce in front of a
-/// track's resolution, and the grace a run of `nil` has to outlast before the display clears.
-private let debounce: Duration = .milliseconds(300)
-private let grace: Duration = .seconds(5)
-
-private typealias RecordedClock = RecordingClock<TestClock<Duration>>
-
 private func makeInteractor(
     playback: StubPlaybackUseCase,
     clock: RecordedClock
@@ -152,10 +145,18 @@ private func resolve(
     await clock.base.advance(by: clock.elapsing(debounce))
 }
 
-/// Proves, after time has moved, that no grace was left to wake: every grace on record has
+/// Proves, after time has moved, that no grace on record was left to wake: every one has
 /// ended, and none by running out — each one the subject dropped ended in a cancellation.
 /// That outcome is on record before the test reads it, so unlike "no `.idle` arrived" it
 /// does not depend on a woken timer's emission having landed yet.
+///
+/// It reaches only graces that are on record. A grace whose task has not called `sleep` yet
+/// is invisible (with none recorded the wait returns at once and `elapsedCount` is `0`), so
+/// where the test waited for the grace first the proof is deterministic
+/// (`transientNilKeepsDisplay`, `suppressedCancelsGrace`), and where it cannot — a regression
+/// that arms a grace is the very thing being ruled out (`mutedArtistStaysDisplayed`,
+/// `pausedClientStaysDisplayed`) — it is best-effort: a regression is caught unless the
+/// grace's task is scheduled later than the check reads, and correct code never fails it.
 private func expectGracesCancelled(
     on clock: RecordedClock, _ comment: Comment, sourceLocation: SourceLocation = #_sourceLocation
 ) async throws {
@@ -198,6 +199,12 @@ struct TrackInteractorClearTests {
         // time then runs well past any grace they could have armed. Graces are counted from
         // here, not from the start: whether the subject's replayed initial nil armed one is
         // up to the scheduler, so a total would be off by one from run to run.
+        //
+        // What is checked after that is best-effort, and only the grace count reads it: a
+        // regression that re-arms a grace per nil is caught unless the grace's task reaches
+        // the clock after the count is read (it never fails on correct code). The `.idle`
+        // count cannot see that regression on its own, because `trackChange` drops a repeated
+        // `nil` as a duplicate anyway; it guards the case where both layers broke at once.
         let gracesBeforeRepeats = clock.sleepCount(of: grace)
         playback.send(nil)
         playback.send(nil)
@@ -298,10 +305,18 @@ struct TrackInteractorClearTests {
         _ = try #require(await collector.waitFor { $0.lyricsState == .resolved })
 
         // Muted-style report: same title, artist newly empty — swallowed,
-        // not a nil boundary, so no grace is ever armed. Both reports are taken in
-        // before time moves, without sending anything that would cancel a grace they armed.
+        // not a nil boundary, so no grace is ever armed. The report is taken in before
+        // time moves, without sending anything that would cancel a grace it armed. It is
+        // sent once on purpose: a second one would no longer be suppressed (the last track
+        // now has an empty artist) and would cancel, through `switchToLatest`, a grace the
+        // first had armed before that grace's task ran — and a task cancelled that early
+        // never reaches the clock, so the regression would go unrecorded.
+        //
+        // Best-effort, like every check here that rules a grace out: a grace the subject
+        // wrongly armed is on record only once its task has called `sleep`, and nothing the
+        // test can observe orders that before the reads below. A regression is caught unless
+        // that task is scheduled late; correct code never fails.
         let gracesBeforeReports = clock.sleepCount(of: grace)
-        playback.send(nowPlaying(title: "Track A", artist: ""))
         playback.send(nowPlaying(title: "Track A", artist: ""))
         try #require(await playback.waitUntilIngested())
         await clock.base.advance(by: .seconds(30))
@@ -370,6 +385,8 @@ struct TrackInteractorClearTests {
         playback.send(nowPlaying(title: "Track A", artist: "Artist A", playbackRate: 0))
         _ = try #require(await positions.waitFor { $0.playbackRate == 0 })
 
+        // Best-effort for the same reason as `mutedArtistStaysDisplayed`: no grace is meant to
+        // be armed, so there is none to wait for before moving time.
         await clock.base.advance(by: .seconds(30))
         try await expectGracesCancelled(on: clock, "a pause arms no grace that could run out")
         #expect(!updates.contains { $0.lyricsState == .idle }, "a paused client keeps the display")

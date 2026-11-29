@@ -59,13 +59,6 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 
 // MARK: - Helpers
 
-/// The interactor's two timers, as the clock sees them: the debounce in front of a
-/// track's resolution, and the grace a run of `nil` has to outlast before the display clears.
-private let debounce: Duration = .milliseconds(300)
-private let grace: Duration = .seconds(5)
-
-private typealias RecordedClock = RecordingClock<TestClock<Duration>>
-
 /// Sends `track`, waits for the debounce it starts to reach the clock, and returns once it
 /// has — so a later advance moves time over a sleep the clock knows about. Advancing before
 /// the sleep is registered would move `now` past a deadline the sleep has not been asked for
@@ -74,6 +67,25 @@ private func sendAwaitingDebounce(
     _ track: NowPlaying, via playback: StubPlaybackUseCase, on clock: RecordedClock
 ) async throws {
     try #require(await clock.waitForSleep(of: debounce) { playback.subject.send(track) })
+}
+
+/// Proves, after the advance over both debounces, that Track A's was dropped and only
+/// Track B's ran out: every debounce on record has ended, one by cancellation (A's, ended by
+/// B's arrival through `switchToLatest`) and one by running out (B's). A's own emission is
+/// not what is read, because that is a race against B's — with `switchToLatest` broken A's
+/// and B's debounces share one deadline, both run out in the same advance, and A's `.resolved`
+/// may still be on its way when B's has arrived. How a sleep *ended* is on record before the
+/// subject resumes, so this fails on that regression whichever emission lands first.
+private func expectOnlyLatestDebounceRanOut(
+    on clock: RecordedClock, sourceLocation: SourceLocation = #_sourceLocation
+) async throws {
+    try #require(await clock.waitForNoPendingSleeps(of: debounce), sourceLocation: sourceLocation)
+    #expect(
+        clock.cancelledCount(of: debounce) == 1,
+        "A's debounce must be cancelled by B's arrival", sourceLocation: sourceLocation)
+    #expect(
+        clock.elapsedCount(of: debounce) == 1,
+        "only B's debounce may run out", sourceLocation: sourceLocation)
 }
 
 private func makeInteractor(
@@ -125,6 +137,7 @@ struct TrackInteractorRaceTests {
             via: playback, on: clock)
 
         await clock.base.advance(by: clock.elapsing(debounce))
+        try await expectOnlyLatestDebounceRanOut(on: clock)
         _ = try #require(
             await collector.waitFor { update in
                 update.title == "Track B" && (update.lyricsState == .resolved || update.lyricsState == .notFound)
@@ -198,6 +211,7 @@ struct TrackInteractorRaceTests {
             via: playback, on: clock)
 
         await clock.base.advance(by: clock.elapsing(debounce))
+        try await expectOnlyLatestDebounceRanOut(on: clock)
         _ = try #require(
             await collector.waitFor { update in
                 update.title == "Track B" && (update.lyricsState == .resolved || update.lyricsState == .notFound)
@@ -277,7 +291,9 @@ struct TrackInteractorRaceTests {
         #expect(loading.artist == nil)
 
         // No resolved/notFound should ever follow — the guard returns Just(loading)
-        // without scheduling any async work.
+        // without scheduling any async work. Best-effort: there is no debounce to wait for
+        // before moving time, so a regression that arms one is caught unless its task reaches
+        // the clock after the count below is read (correct code never fails it).
         await clock.base.advance(by: .milliseconds(500))
         let resolved = collector.values.filter {
             $0.lyricsState == .resolved || $0.lyricsState == .notFound

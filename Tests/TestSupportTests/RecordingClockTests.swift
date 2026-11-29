@@ -37,6 +37,14 @@ private struct InstantClock: Clock {
 /// with the test task's cancel instead of hanging.
 @Suite(.timeLimit(.minutes(1)))
 struct RecordingClockTests {
+    /// How many times a race-shaped test runs. What two of them pin — that a wait does not
+    /// return *early* — can only be seen when the sleeper after the one waited for has
+    /// already recorded by the time the broken wait returns, which is a coin flip per run.
+    /// A single run lets a wait that ignores its count slip through some of the time; every
+    /// run is a fresh clock, so the chance that all of them slip through shrinks with each
+    /// one. A correct wait passes every run, so the repetition costs nothing but time.
+    private static let attempts = 20
+
     @Test func recordsTheRequestedLengthAtEntry() async throws {
         let clock = RecordingClock(ParkedClock())
         let sleeper = Task { try await clock.sleep(for: .milliseconds(300)) }
@@ -49,37 +57,41 @@ struct RecordingClockTests {
     }
 
     @Test func countsEachLengthApart() async {
-        let clock = RecordingClock(ParkedClock())
-        let sleepers = [
-            Task { try await clock.sleep(for: .milliseconds(300)) },
-            Task { try await clock.sleep(for: .seconds(5)) },
-            Task { try await clock.sleep(for: .seconds(5)) },
-        ]
+        for _ in 0..<Self.attempts {
+            let clock = RecordingClock(ParkedClock())
+            let sleepers = [
+                Task { try await clock.sleep(for: .milliseconds(300)) },
+                Task { try await clock.sleep(for: .seconds(5)) },
+                Task { try await clock.sleep(for: .seconds(5)) },
+            ]
 
-        #expect(await clock.waitForSleeps(of: .seconds(5), count: 2))
-        #expect(await clock.waitForSleeps(of: .milliseconds(300), count: 1))
-        #expect(clock.sleepCount(of: .seconds(5)) == 2)
-        #expect(clock.sleepCount(of: .milliseconds(300)) == 1)
-        #expect(clock.sleepCount(of: .seconds(1)) == 0)
+            #expect(await clock.waitForSleeps(of: .seconds(5), count: 2))
+            #expect(await clock.waitForSleeps(of: .milliseconds(300), count: 1))
+            #expect(clock.sleepCount(of: .seconds(5)) == 2)
+            #expect(clock.sleepCount(of: .milliseconds(300)) == 1)
+            #expect(clock.sleepCount(of: .seconds(1)) == 0)
 
-        for sleeper in sleepers { sleeper.cancel() }
+            for sleeper in sleepers { sleeper.cancel() }
+        }
     }
 
     @Test func waitForSleepIgnoresWhatWasRequestedBeforeTheTrigger() async {
-        let clock = RecordingClock(ParkedClock())
-        let earlier = Task { try await clock.sleep(for: .seconds(5)) }
-        #expect(await clock.waitForSleeps(of: .seconds(5), count: 1))
+        for _ in 0..<Self.attempts {
+            let clock = RecordingClock(ParkedClock())
+            let earlier = Task { try await clock.sleep(for: .seconds(5)) }
+            #expect(await clock.waitForSleeps(of: .seconds(5), count: 1))
 
-        // The earlier sleep is already on record; only the one the trigger starts counts.
-        let launched = Collector<Task<Void, Error>>()
-        #expect(
-            await clock.waitForSleep(of: .seconds(5)) {
-                launched.append(Task { try await clock.sleep(for: .seconds(5)) })
-            })
-        #expect(clock.sleepCount(of: .seconds(5)) == 2)
+            // The earlier sleep is already on record; only the one the trigger starts counts.
+            let launched = Collector<Task<Void, Error>>()
+            #expect(
+                await clock.waitForSleep(of: .seconds(5)) {
+                    launched.append(Task { try await clock.sleep(for: .seconds(5)) })
+                })
+            #expect(clock.sleepCount(of: .seconds(5)) == 2)
 
-        earlier.cancel()
-        for task in launched.values { task.cancel() }
+            earlier.cancel()
+            for task in launched.values { task.cancel() }
+        }
     }
 
     @Test func aCancelledCallerIsNotRecorded() async {
@@ -141,7 +153,8 @@ struct RecordingClockTests {
         #expect(await waiter.value)
         #expect(clock.cancelledCount(of: .seconds(5)) == 2)
 
-        // A length nothing ever asked for has nothing pending.
+        // A length nothing ever asked for has nothing pending — which is also why this wait
+        // says nothing about a sleep that has not been requested yet.
         #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(300)))
     }
 
