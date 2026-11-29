@@ -59,6 +59,23 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 
 // MARK: - Helpers
 
+/// The interactor's two timers, as the clock sees them: the debounce in front of a
+/// track's resolution, and the grace a run of `nil` has to outlast before the display clears.
+private let debounce: Duration = .milliseconds(300)
+private let grace: Duration = .seconds(5)
+
+private typealias RecordedClock = RecordingClock<TestClock<Duration>>
+
+/// Sends `track`, waits for the debounce it starts to reach the clock, and returns once it
+/// has — so a later advance moves time over a sleep the clock knows about. Advancing before
+/// the sleep is registered would move `now` past a deadline the sleep has not been asked for
+/// yet, and no later advance short of the full 300 ms would wake it.
+private func sendAwaitingDebounce(
+    _ track: NowPlaying, via playback: StubPlaybackUseCase, on clock: RecordedClock
+) async throws {
+    try #require(await clock.waitForSleep(of: debounce) { playback.subject.send(track) })
+}
+
 private func makeInteractor(
     playback: StubPlaybackUseCase,
     metadata: any MetadataUseCase = InstantMetadataUseCase(),
@@ -85,7 +102,7 @@ struct TrackInteractorRaceTests {
     @Test("rapid track change cancels stale resolution — only latest track emits resolved")
     func rapidTrackChangeCancelsStale() async throws {
         let playback = StubPlaybackUseCase()
-        let clock = TestClock<Duration>()
+        let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
         let collector = Collector<TrackUpdate>()
@@ -93,20 +110,25 @@ struct TrackInteractorRaceTests {
             .sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        playback.subject.send(
-            NowPlaying(title: "Track A", artist: "Artist A", artworkData: nil, duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
+        // Track A's debounce is on the clock before B arrives, and B's before time moves:
+        // B's arrival cancels the pending A sleep, and the advance then wakes only B's.
+        try await sendAwaitingDebounce(
+            NowPlaying(title: "Track A", artist: "Artist A", artworkData: nil, duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil),
+            via: playback, on: clock)
+        _ = try #require(
+            await collector.waitFor { update in
+                update.title == "Track A" && update.lyricsState == .loading
+            })
 
-        _ = await collector.waitFor { update in
-            update.title == "Track A" && update.lyricsState == .loading
-        }
+        try await sendAwaitingDebounce(
+            NowPlaying(title: "Track B", artist: "Artist B", artworkData: nil, duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil),
+            via: playback, on: clock)
 
-        playback.subject.send(
-            NowPlaying(title: "Track B", artist: "Artist B", artworkData: nil, duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
-
-        await clock.advance(by: .milliseconds(300))
-        _ = await collector.waitFor { update in
-            update.title == "Track B" && (update.lyricsState == .resolved || update.lyricsState == .notFound)
-        }
+        await clock.base.advance(by: clock.elapsing(debounce))
+        _ = try #require(
+            await collector.waitFor { update in
+                update.title == "Track B" && (update.lyricsState == .resolved || update.lyricsState == .notFound)
+            })
 
         let resolved = collector.values.filter { $0.lyricsState == .resolved || $0.lyricsState == .notFound }
         #expect(!resolved.contains { $0.title == "Track A" }, "Track A resolution should be cancelled")
@@ -116,7 +138,7 @@ struct TrackInteractorRaceTests {
     @Test("nil NowPlaying does not emit TrackUpdate — last track info is retained")
     func nilNowPlayingKeepsLastTrack() async throws {
         let playback = StubPlaybackUseCase()
-        let clock = TestClock<Duration>()
+        let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
         let collector = Collector<TrackUpdate>()
@@ -124,24 +146,27 @@ struct TrackInteractorRaceTests {
             .sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        playback.subject.send(
+        try await sendAwaitingDebounce(
             NowPlaying(
                 title: "Track A", artist: "Artist A", artworkData: nil,
-                duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
-
-        await clock.advance(by: .milliseconds(300))
-        _ = await collector.waitFor { update in
-            update.title == "Track A" && (update.lyricsState == .resolved || update.lyricsState == .notFound)
-        }
+                duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil),
+            via: playback, on: clock)
+        await clock.base.advance(by: clock.elapsing(debounce))
+        _ = try #require(
+            await collector.waitFor { update in
+                update.title == "Track A" && (update.lyricsState == .resolved || update.lyricsState == .notFound)
+            })
 
         #expect(!collector.values.isEmpty, "Track A should have emitted before nil")
 
         let countBeforeNil = collector.count
 
-        playback.subject.send(nil)
-
-        await Task.yield()
-        await MainActor.run {}
+        // The grace reaching the clock proves the nil was taken in and armed the clear
+        // timer instead of emitting anything — the wait that stands in for a yield. It is
+        // one more than there were when the nil went out; the grace the subject's replayed
+        // initial nil may have armed is not part of that count, since Track A's arrival has
+        // cancelled it, so it is either already on record or never will be.
+        try #require(await clock.waitForSleep(of: grace) { playback.subject.send(nil) })
 
         let afterNil = collector.values.dropFirst(countBeforeNil)
         #expect(afterNil.isEmpty, "nil NowPlaying should not emit any TrackUpdate — last track stays visible")
@@ -150,7 +175,7 @@ struct TrackInteractorRaceTests {
     @Test("track A loading emits but resolved does not when B arrives quickly")
     func staleLoadingVisibleButResolvedCancelled() async throws {
         let playback = StubPlaybackUseCase()
-        let clock = TestClock<Duration>()
+        let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
         let collector = Collector<TrackUpdate>()
@@ -158,20 +183,25 @@ struct TrackInteractorRaceTests {
             .sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        playback.subject.send(
-            NowPlaying(title: "Track A", artist: "Artist A", artworkData: nil, duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
+        // Track A's debounce is on the clock before B arrives, and B's before time moves:
+        // B's arrival cancels the pending A sleep, and the advance then wakes only B's.
+        try await sendAwaitingDebounce(
+            NowPlaying(title: "Track A", artist: "Artist A", artworkData: nil, duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil),
+            via: playback, on: clock)
+        _ = try #require(
+            await collector.waitFor { update in
+                update.title == "Track A" && update.lyricsState == .loading
+            })
 
-        _ = await collector.waitFor { update in
-            update.title == "Track A" && update.lyricsState == .loading
-        }
+        try await sendAwaitingDebounce(
+            NowPlaying(title: "Track B", artist: "Artist B", artworkData: nil, duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil),
+            via: playback, on: clock)
 
-        playback.subject.send(
-            NowPlaying(title: "Track B", artist: "Artist B", artworkData: nil, duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
-
-        await clock.advance(by: .milliseconds(300))
-        _ = await collector.waitFor { update in
-            update.title == "Track B" && (update.lyricsState == .resolved || update.lyricsState == .notFound)
-        }
+        await clock.base.advance(by: clock.elapsing(debounce))
+        _ = try #require(
+            await collector.waitFor { update in
+                update.title == "Track B" && (update.lyricsState == .resolved || update.lyricsState == .notFound)
+            })
 
         let resolvedA = collector.values.filter { $0.title == "Track A" && ($0.lyricsState == .resolved || $0.lyricsState == .notFound) }
         #expect(resolvedA.isEmpty, "Track A resolution must be cancelled by switchToLatest")
@@ -223,7 +253,7 @@ struct TrackInteractorRaceTests {
     @Test("trackChange emits loading state when NowPlaying has nil title/artist (no resolution attempted)")
     func nilTitleArtistEmitsLoadingOnly() async throws {
         let playback = StubPlaybackUseCase()
-        let clock = TestClock<Duration>()
+        let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
         let collector = Collector<TrackUpdate>()
@@ -248,10 +278,13 @@ struct TrackInteractorRaceTests {
 
         // No resolved/notFound should ever follow — the guard returns Just(loading)
         // without scheduling any async work.
-        await clock.advance(by: .milliseconds(500))
+        await clock.base.advance(by: .milliseconds(500))
         let resolved = collector.values.filter {
             $0.lyricsState == .resolved || $0.lyricsState == .notFound
         }
         #expect(resolved.isEmpty, "no resolution should be attempted for nil title/artist")
+        #expect(
+            clock.sleepCount(of: debounce) == 0,
+            "no debounce is armed for a track without a title and artist")
     }
 }
