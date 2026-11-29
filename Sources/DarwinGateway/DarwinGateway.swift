@@ -172,7 +172,7 @@ extension DarwinGateway: ProcessGateway {
 
     @discardableResult
     public func runLaunchctl(_ arguments: [String]) -> Int32 {
-        run(executable: "/bin/launchctl", arguments: arguments)
+        run(executable: Self.launchctlPath, arguments: arguments)
     }
 
     // MARK: Executable Discovery

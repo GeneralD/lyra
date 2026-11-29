@@ -129,10 +129,13 @@ struct ProcessHandlerImplTests {
         @Test("reports a failed kickstart", arguments: [LaunchdKickstartFailure.exitStatus(113), .missingPID])
         func kickstartFails(failure: LaunchdKickstartFailure) async {
             let spy = SpyProcessGateway(kickstartResult: .failure(failure))
-            await withEnvironment(gateway: spy, probe: StubProbe(loadedLabel: "sh.brew.lyra")) {
+            let probe = StubProbe(loadedLabel: "sh.brew.lyra")
+            await withEnvironment(gateway: spy, probe: probe) {
                 #expect(await makeHandler().start() == .failure(.kickstartFailed(failure)))
             }
+            #expect(spy.kickstarts == [.init(label: "sh.brew.lyra", killRunning: false)])
             #expect(spy.spawnCount == 0)
+            #expect(probe.loadedLabelQueries == 1)
         }
 
         @Test("returns daemonExitedImmediately when the kickstarted daemon is already gone")
@@ -342,10 +345,13 @@ struct ProcessHandlerImplTests {
         @Test("reports a failed kickstart", arguments: [LaunchdKickstartFailure.exitStatus(113), .missingPID])
         func kickstartFails(failure: LaunchdKickstartFailure) async {
             let spy = SpyProcessGateway(kickstartResult: .failure(failure))
-            await withEnvironment(gateway: spy, probe: StubProbe(loadedLabel: "sh.brew.lyra")) {
+            let probe = StubProbe(loadedLabel: "sh.brew.lyra")
+            await withEnvironment(gateway: spy, probe: probe) {
                 #expect(await makeHandler().restart() == .failure(.kickstartFailed(failure)))
             }
+            #expect(spy.kickstarts == [.init(label: "sh.brew.lyra", killRunning: true)])
             #expect(spy.sentSignals.isEmpty)
+            #expect(probe.loadedLabelQueries == 1)
         }
 
         @Test("returns daemonExitedImmediately when the restarted daemon is already gone")

@@ -54,6 +54,15 @@ struct DarwinGatewayLaunchdTests {
             #expect(gateway.isLaunchdJobLoaded(label: label, launchctl: launchctl.path))
         }
 
+        @Test("sends print's stdout and stderr to the null device, so nothing reaches the terminal")
+        func nullDeviceStreams() throws {
+            let launchctl = try FakeLaunchctl(loadedTargets: ["gui/\(uid)/\(label)"])
+            defer { launchctl.remove() }
+
+            #expect(gateway.isLaunchdJobLoaded(label: label, launchctl: launchctl.path))
+            #expect(launchctl.streams == ["print stdout=null stderr=null"])
+        }
+
         @Test("is false when launchctl cannot be launched")
         func launchFails() {
             #expect(!gateway.isLaunchdJobLoaded(label: label, launchctl: "/nonexistent/lyra-launchctl"))
@@ -177,6 +186,21 @@ struct DarwinGatewayLaunchdTests {
             #expect(result == .failure(.missingPID))
         }
 
+        @Test("reads kickstart's stdout through a pipe and sends its stderr to the null device")
+        func streams() throws {
+            let launchctl = try FakeLaunchctl(loadedTargets: ["gui/\(uid)/\(label)"], kickstartOutput: "4246")
+            defer { launchctl.remove() }
+
+            let result = gateway.kickstartLaunchdJob(label: label, killRunning: false, launchctl: launchctl.path)
+
+            #expect(result == .success(4246))
+            #expect(
+                launchctl.streams == [
+                    "print stdout=null stderr=null",
+                    "kickstart stdout=other stderr=null",
+                ])
+        }
+
         @Test("reports exit status -1 when launchctl cannot be launched")
         func launchFails() {
             let result = gateway.kickstartLaunchdJob(
@@ -185,12 +209,20 @@ struct DarwinGatewayLaunchdTests {
             #expect(result == .failure(.exitStatus(-1)))
         }
 
-        @Test("reports 113 for a job no machine has, asking the real launchctl")
+        @Test("fails with launchctl's own exit status for a job no machine has, asking the real launchctl")
         func realLaunchctl() {
             let result = gateway.kickstartLaunchdJob(
                 label: "lyra.test.absent-\(UUID().uuidString)", killRunning: false)
 
-            #expect(result == .failure(.exitStatus(113)))
+            // launchctl answers 113 when the gui domain exists and 112 / 125 when it does not
+            // (an SSH-only login, root), so the exact code depends on the machine. What holds
+            // everywhere is that the real launchctl ran (not -1) and refused (not 0); the 113
+            // path itself is pinned by `notLoaded` above.
+            guard case .failure(.exitStatus(let status)) = result else {
+                Issue.record("expected an exit status failure, got \(result)")
+                return
+            }
+            #expect(status > 0)
         }
     }
 }
@@ -204,6 +236,7 @@ struct DarwinGatewayLaunchdTests {
 private struct FakeLaunchctl {
     private let directory: URL
     private let log: URL
+    private let streamLog: URL
     let path: String
 
     /// - Parameters:
@@ -224,6 +257,7 @@ private struct FakeLaunchctl {
             .appendingPathComponent("lyra-fake-launchctl-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let log = directory.appendingPathComponent("invocations.log")
+        let streamLog = directory.appendingPathComponent("streams.log")
         let script = directory.appendingPathComponent("launchctl")
 
         let loaded = loadedTargets.map { "'\($0)'" }.joined(separator: "|")
@@ -233,6 +267,9 @@ private struct FakeLaunchctl {
         let body = """
             #!/bin/sh
             printf '%s\\n' "$*" >> '\(log.path)'
+            if [ /dev/fd/1 -ef /dev/null ]; then out=null; else out=other; fi
+            if [ /dev/fd/2 -ef /dev/null ]; then err=null; else err=other; fi
+            printf '%s stdout=%s stderr=%s\\n' "$1" "$out" "$err" >> '\(streamLog.path)'
             case "$1" in
               print)
                 case "$2" in
@@ -251,12 +288,25 @@ private struct FakeLaunchctl {
 
         self.directory = directory
         self.log = log
+        self.streamLog = streamLog
         self.path = script.path
     }
 
     /// The arguments of each call, in order, joined by spaces.
     var invocations: [String] {
         ((try? String(contentsOf: log, encoding: .utf8)) ?? "")
+            .split(separator: "\n")
+            .map(String.init)
+    }
+
+    /// Where each call's stdout and stderr pointed, one line per call: `null` for the null
+    /// device, `other` for anything else (a pipe, a terminal, a file). A call whose stream the
+    /// gateway let through to the test process reads `other`, which the exit status and the
+    /// return value cannot show. Reads `null` for an inherited stream too when the test
+    /// runner's own is the null device (`swift test 2>/dev/null`), so run it with its stderr
+    /// attached.
+    var streams: [String] {
+        ((try? String(contentsOf: streamLog, encoding: .utf8)) ?? "")
             .split(separator: "\n")
             .map(String.init)
     }

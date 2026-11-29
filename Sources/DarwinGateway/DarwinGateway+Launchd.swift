@@ -26,7 +26,8 @@ extension DarwinGateway {
     func kickstartLaunchdJob(
         label: String, killRunning: Bool, launchctl: String
     ) -> Result<Int32, LaunchdKickstartFailure> {
-        // An unloaded job is aimed at the gui domain, so launchctl itself reports it (113).
+        // An unloaded job is aimed at the gui domain, so launchctl itself reports it (113 when
+        // that domain exists; 112 or 125 on a machine with no gui domain for this user).
         let target = loadedLaunchdTarget(label: label, launchctl: launchctl) ?? "gui/\(getuid())/\(label)"
         let task = Process()
         task.executableURL = URL(fileURLWithPath: launchctl)
