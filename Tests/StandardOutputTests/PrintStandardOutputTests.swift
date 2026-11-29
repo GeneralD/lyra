@@ -57,12 +57,20 @@ struct PrintStandardOutputTests {
         let stopFailed = try captureStderr { output in
             output.write(.failure(.stopFailed))
         }
+        let kickstartStatus = try captureStderr { output in
+            output.write(.failure(.kickstartFailed(.exitStatus(113))))
+        }
+        let kickstartNoPID = try captureStderr { output in
+            output.write(.failure(.kickstartFailed(.missingPID)))
+        }
 
         #expect(started == "Overlay started (PID 42)\n")
         #expect(alreadyRunning == "Already running\n")
         #expect(daemonExited == "Failed to start (daemon exited immediately)\n")
         #expect(spawnFailed.trimmingCharacters(in: .newlines) == "Failed to start: detail")
         #expect(stopFailed == "Failed to restart (could not stop existing process)\n")
+        #expect(kickstartStatus == "Failed to start via launchd (launchctl kickstart exited with status 113)\n")
+        #expect(kickstartNoPID == "Failed to start via launchd (launchctl kickstart printed no PID)\n")
     }
 
     @Test("write stop results maps each branch to expected output")
@@ -76,10 +84,16 @@ struct PrintStandardOutputTests {
         let timedOut = try captureStderr { output in
             output.write(.failure(.lockReleaseTimedOut))
         }
+        let homebrew = try captureStderr { output in
+            output.write(.failure(.managedByHomebrew) as StopResult)
+        }
 
         #expect(stopped == "Stopped\n")
         #expect(notRunning == "Not running\n")
         #expect(timedOut == "Stopped (warning: lock release timed out)\n")
+        #expect(
+            homebrew
+                == "Managed by brew services, which restarts a stopped daemon. Run 'brew services stop lyra' instead.\n")
     }
 
     @Test("write service install results maps each branch to expected output")

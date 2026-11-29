@@ -85,6 +85,8 @@ lyra service uninstall
 
 > **Note:** Both methods use LaunchAgent but with different labels (`sh.brew.lyra`, or `homebrew.mxcl.lyra` on older Homebrew, vs `com.generald.lyra`). Use one approach — do not mix them, or the daemon will run twice. If both end up registered, `lyra service uninstall` removes only `com.generald.lyra` and leaves other lyra processes alone; run `brew services stop lyra` to remove the Homebrew one.
 
+While `brew services` runs lyra, launchd owns the daemon and restarts it whenever it dies (`KeepAlive`), so `lyra stop` cannot keep it down. In that case `lyra start` and `lyra restart` ask launchd to start or restart the job, and `lyra stop` refuses and points you to `brew services stop lyra`. To stop lyra now but keep it starting at login, run `brew services stop --keep lyra`.
+
 The LaunchAgent plist is written once, when the service is registered, so an upgrade that changes its settings takes effect only after you regenerate it: `brew services restart lyra` for Homebrew, or run `lyra service install` again for the manual method.
 
 ### Shell completion

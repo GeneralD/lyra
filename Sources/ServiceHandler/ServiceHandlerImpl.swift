@@ -5,13 +5,11 @@ import Foundation
 
 public struct ServiceHandlerImpl {
     private let label = "com.generald.lyra"
-    // Homebrew names the job `sh.brew.lyra` (`Service#plist_name`); releases before that
-    // used `homebrew.mxcl.lyra`, which it still recognizes as `legacy_plist_name`.
-    private let homebrewLabels = ["sh.brew.lyra", "homebrew.mxcl.lyra"]
     private let launchAgentsPath: String
     private let executablePathOverride: String?
 
     @Dependency(\.processGateway) private var gateway
+    @Dependency(\.homebrewServiceProbe) private var homebrew
 
     public init(launchAgentsPath: String = "~/Library/LaunchAgents") {
         self.init(launchAgentsPath: launchAgentsPath, executablePath: nil)
@@ -86,10 +84,10 @@ extension ServiceHandlerImpl {
         try? launchAgentsFolder.file(named: "\(label).plist")
     }
 
-    /// Looks each label up once: `lazy.compactMap(_:).first` would evaluate the hit twice
-    /// and trap if `brew services stop` removed the plist in between.
+    /// `brew services` owns the job when its plist is registered or launchd has it loaded —
+    /// `brew services run` loads it without a plist (#385).
     private var isManagedByHomebrew: Bool {
-        homebrewLabels.contains { (try? launchAgentsFolder.file(named: "\($0).plist")) != nil }
+        homebrew.isRegistered || homebrew.loadedLabel != nil
     }
 
     private var programArguments: [String] {
