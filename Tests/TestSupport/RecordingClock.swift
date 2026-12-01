@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Wraps any `Clock` and records every `sleep` it is asked to perform, so a test can wait
 /// for the subject to have *registered* its sleep before it moves the clock (#387).
@@ -65,10 +66,16 @@ import Foundation
 /// it was recorded with. (A wait for a sleep is not exposed to this: the test is suspended
 /// in it, so nothing moves the clock while the sleep registers.)
 ///
-/// A request from a task that is already cancelled is not recorded: the base clock throws
+/// A request from a task that was cancelled first is not recorded: the base clock throws
 /// `CancellationError` for it without suspending, so it is never a sleep a test could
-/// advance, and recording it would let a stale sleep that registers late satisfy a later
-/// wait.
+/// advance. Which came first is settled under one lock, because a `Task.isCancelled` check
+/// at the entry leaves a gap. A task that passed the check and was preempted before it
+/// recorded could be cancelled in between and add its request later, after the test had
+/// moved on — where a wait for the *next* sleep of that length (`waitForSleep(of:after:)`)
+/// would take the stale request for the one it is waiting for, and let the clock move
+/// before the real one registered. The cancellation handler runs inside the `cancel()` call
+/// itself, so once the code that dropped a sleep has returned from it, that sleep is either
+/// on record already or never will be.
 ///
 /// Built on the standard library's `Clock` alone, so `TestSupport` takes no dependency on
 /// swift-clocks: the suites that use it pass a `TestClock<Duration>` as the base.
@@ -168,18 +175,30 @@ extension RecordingClock: Clock {
     public var minimumResolution: Swift.Duration { base.minimumResolution }
 
     public func sleep(until deadline: Base.Instant, tolerance: Swift.Duration?) async throws {
-        guard !Task.isCancelled else {
-            // Not recorded: the base clock throws for it without suspending (see above).
-            return try await base.sleep(until: deadline, tolerance: tolerance)
-        }
-        let length = base.now.duration(to: deadline)
-        log.append(Entry(phase: .requested, length: length))
-        do {
-            try await base.sleep(until: deadline, tolerance: tolerance)
-            log.append(Entry(phase: .elapsed, length: length))
-        } catch {
-            log.append(Entry(phase: .cancelled, length: length))
-            throw error
+        // Whether the caller's task was cancelled before its request went on record. The
+        // handler sets it from inside the `cancel()` call and the request is recorded under
+        // the same lock, so the two cannot interleave (see the type documentation).
+        let cancelledFirst = OSAllocatedUnfairLock(initialState: false)
+        try await withTaskCancellationHandler {
+            let length = base.now.duration(to: deadline)
+            let recorded = cancelledFirst.withLock { [log] cancelled in
+                guard !cancelled else { return false }
+                log.append(Entry(phase: .requested, length: length))
+                return true
+            }
+            guard recorded else {
+                // Not recorded: the base clock throws for it without suspending.
+                return try await base.sleep(until: deadline, tolerance: tolerance)
+            }
+            do {
+                try await base.sleep(until: deadline, tolerance: tolerance)
+                log.append(Entry(phase: .elapsed, length: length))
+            } catch {
+                log.append(Entry(phase: .cancelled, length: length))
+                throw error
+            }
+        } onCancel: {
+            cancelledFirst.withLock { $0 = true }
         }
     }
 }

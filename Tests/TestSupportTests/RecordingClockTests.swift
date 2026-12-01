@@ -31,10 +31,30 @@ private struct InstantClock: Clock {
     func sleep(until deadline: Instant, tolerance: Duration?) async throws {}
 }
 
+/// A clock that runs `onNow` each time `now` is read — the one point a test can reach
+/// between `RecordingClock.sleep` being entered and its request going on record. Its
+/// sleeps run out at once unless the caller is cancelled.
+private struct HookedClock: Clock {
+    typealias Instant = ParkedClock.Instant
+
+    let onNow: @Sendable () -> Void
+
+    var now: Instant {
+        onNow()
+        return Instant(offset: .zero)
+    }
+    var minimumResolution: Duration { .zero }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        try Task.checkCancellation()
+    }
+}
+
 /// Pins the contract the TestClock suites rely on (#387): a wait resumes on the request
 /// itself, counts are per length, the "after a trigger" wait ignores what was requested
-/// before it, a cancelled caller records nothing, and a wait whose sleep never comes ends
-/// with the test task's cancel instead of hanging.
+/// before it, a cancelled caller records nothing — whether the cancel landed before the
+/// call or on its way in — and a wait whose sleep never comes ends with the test task's
+/// cancel instead of hanging.
 @Suite(.timeLimit(.minutes(1)))
 struct RecordingClockTests {
     /// How many times a race-shaped test runs. What two of them pin — that a wait does not
@@ -104,6 +124,21 @@ struct RecordingClockTests {
         sleeper.cancel()
         #expect(await sleeper.value)
         #expect(clock.sleeps.isEmpty)
+    }
+
+    @Test func aCallerCancelledOnItsWayInIsNotRecorded() async {
+        // The cancel lands after `sleep` was entered and before its request is recorded:
+        // the hook cancels the calling task from the `now` read in between. A check of
+        // `Task.isCancelled` at the entry has already passed by then and would record the
+        // request anyway — late, for a sleep the base clock then refuses.
+        let clock = RecordingClock(HookedClock { withUnsafeCurrentTask { $0?.cancel() } })
+        let sleeper = Task { () -> Bool in
+            let deadline = ParkedClock.Instant(offset: .seconds(5))
+            return (try? await clock.sleep(until: deadline, tolerance: nil)) == nil
+        }
+        #expect(await sleeper.value)
+        #expect(clock.sleeps.isEmpty)
+        #expect(clock.cancelledCount(of: .seconds(5)) == 0)
     }
 
     @Test func cancellationEndsAWaitWhoseSleepNeverComes() async {
