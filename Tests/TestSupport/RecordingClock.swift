@@ -158,10 +158,10 @@ public struct RecordingClock<Base: Clock> where Base.Duration == Swift.Duration 
         duration + .milliseconds(1)
     }
 
-    /// Runs `trigger` and suspends until it has caused one more sleep of `duration` than
-    /// there were when it started — the count is taken *before* the trigger, so sleeps
-    /// requested earlier cannot satisfy it. Returns `false` only when the wait was
-    /// cancelled first.
+    /// Runs `trigger` and suspends until one more sleep of `duration` has been requested than
+    /// there were when it started. Every earlier sleep of that length must already have
+    /// reached the record: one still on its way in can be recorded after the trigger and
+    /// satisfy the wait instead. Returns `false` only when the wait was cancelled first.
     public func waitForSleep(of duration: Swift.Duration, after trigger: () -> Void) async -> Bool {
         let before = sleepCount(of: duration)
         trigger()
