@@ -198,10 +198,13 @@ struct RecordingClockTests {
         #expect(await clock.waitForSleeps(of: .seconds(5), count: 2))
 
         // Both are still pending: the wait has to be released by the cancels, not by luck.
-        let waiter = Task { await clock.waitForNoPendingSleeps(of: .seconds(5)) }
+        // It runs in a child task, not a `Task`: were the outcomes recorded without waking
+        // it, the suite's time limit cancels it along with the test, and the test ends with
+        // that failure. Nothing would cancel a `Task`, and the test would never end.
+        async let released = clock.waitForNoPendingSleeps(of: .seconds(5))
         sleepers[0].cancel()
         sleepers[1].cancel()
-        #expect(await waiter.value)
+        #expect(await released)
         #expect(clock.cancelledCount(of: .seconds(5)) == 2)
 
         // A length nothing ever asked for has nothing pending — which is also why this wait
