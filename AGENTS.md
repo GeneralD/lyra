@@ -249,6 +249,31 @@ Shared conventions:
   redirect the global executor onto the main actor
   (`uncheckedUseMainSerialExecutor`): the hook is process-wide and stalls
   unrelated targets in the parallel run.
+- A `TestClock` sleep the subject starts behind a hop the test cannot see
+  (a `Task` spawned from a Combine subscription) is advanced only after it
+  has registered: wrap the clock in `RecordingClock` (`Tests/TestSupport`,
+  #387), trigger through `waitForSleep(of:after:)`, and advance
+  `clock.base` by `elapsing(_:)`. If that task sends its result on a
+  `PassthroughSubject` and is started when that `PassthroughSubject` is
+  subscribed to, also wait until the subject has finished taking in the
+  trigger before advancing (`send(_:arming:via:on:)` in
+  `Tests/TrackInteractorTests/TimerFixtures.swift`): the downstream request
+  for output reaches the `PassthroughSubject` one step after the task
+  starts, and anything sent before that request is dropped. A stub source
+  that replays a `CurrentValueSubject` orders the consumer's subscription
+  against `send` under one lock (`PullRecordingPlaybackUseCase`): a `send`
+  racing the replay can otherwise be delivered ahead of the stale replayed
+  value. `TestClock.advance` yields a fixed number
+  of times before moving `now`, so a `Task.yield()` before it is a guess and
+  a late sleep counts from the new `now` until `.timeLimit`. Read an absence
+  off the recorded outcome (`waitForNoPendingSleeps(of:)`, then
+  `elapsedCount(of:)` / `cancelledCount(of:)`) only once every timer the
+  subject armed is on record: wait for that sleep's registration, or — where
+  no timer is meant to be armed, so there is none to wait for — end the
+  source and await the pipeline's completion (`expectFinished`), which a
+  timer still short of the clock keeps from arriving, then compare
+  `elapsedSleeps` (any length: a sleep requested while `now` moved is
+  recorded with what was left of it, not with the length asked for).
 - A test double that models time does not sleep either: a probe that never
   answers parks on `suspendUntilCancelled()` (`Tests/TestSupport`, #353) —
   the subject's cancel resumes it with `true`; its own guardrail (default
