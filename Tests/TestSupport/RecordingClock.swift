@@ -77,21 +77,38 @@ import os
 /// itself, so once the code that dropped a sleep has returned from it, that sleep is either
 /// on record already or never will be.
 ///
+/// Only the record is written under that lock; the waits are woken once it is released.
+/// Waking a wait resumes a continuation, and a cancellation handler can run while the
+/// runtime holds a task's internal lock that the resume needs too. Were the waiting task
+/// the one being cancelled, with the sleeper as its child, each side would hold what the
+/// other waits for — a hang no `.timeLimit` ends, because a lock wait ignores cancellation.
+/// So the record is kept apart from the signal that wakes the waits
+/// (`withTaskCancellationHandler` documents the rule: no continuation is resumed under a
+/// lock a cancellation handler takes).
+///
 /// Built on the standard library's `Clock` alone, so `TestSupport` takes no dependency on
 /// swift-clocks: the suites that use it pass a `TestClock<Duration>` as the base.
 public struct RecordingClock<Base: Clock> where Base.Duration == Swift.Duration {
     /// The clock that actually keeps time — a test advances this one.
     public let base: Base
 
-    private let log = Collector<Entry>()
+    /// Every step of every sleep, in the order it was taken. Writing it wakes nobody, which is
+    /// what lets `sleep` write it under the lock its cancellation handler takes.
+    private let entries = OSAllocatedUnfairLock(initialState: [Entry]())
+
+    /// Wakes the waits: appended to after each write to `entries`, once that lock is released.
+    private let written = Collector<Void>()
 
     public init(_ base: Base) {
         self.base = base
     }
 
+    /// Everything recorded so far.
+    private var log: [Entry] { entries.withLock { $0 } }
+
     /// The length of every sleep requested so far, in arrival order.
     public var sleeps: [Swift.Duration] {
-        log.values.filter { $0.phase == .requested }.map(\.length)
+        log.filter { $0.phase == .requested }.map(\.length)
     }
 
     /// The length of every sleep that ran out so far, in the order they did — under
@@ -99,7 +116,7 @@ public struct RecordingClock<Base: Clock> where Base.Duration == Swift.Duration 
     /// (see the type documentation) is listed too. Compare it before and after to read
     /// "no timer ran out since" without naming a length.
     public var elapsedSleeps: [Swift.Duration] {
-        log.values.filter { $0.phase == .elapsed }.map(\.length)
+        log.filter { $0.phase == .elapsed }.map(\.length)
     }
 
     /// How many sleeps of exactly `duration` have been requested so far.
@@ -121,7 +138,7 @@ public struct RecordingClock<Base: Clock> where Base.Duration == Swift.Duration 
     /// and returns whether they have — `false` only when the wait was cancelled first.
     /// No deadline: the suite's `.timeLimit` reports a sleep that never comes.
     public func waitForSleeps(of duration: Swift.Duration, count: Int) async -> Bool {
-        await log.settle { entryCount(.requested, of: duration, in: $0) >= count }
+        await settle { entryCount(.requested, of: duration, in: $0) >= count }
         return sleepCount(of: duration) >= count
     }
 
@@ -140,12 +157,26 @@ public struct RecordingClock<Base: Clock> where Base.Duration == Swift.Duration 
                 == entryCount(.elapsed, of: duration, in: entries)
                 + entryCount(.cancelled, of: duration, in: entries)
         }
-        await log.settle(until: ended)
-        return ended(log.values)
+        await settle(until: ended)
+        return ended(log)
     }
 
     private func count(_ phase: Entry.Phase, of duration: Swift.Duration) -> Int {
-        entryCount(phase, of: duration, in: log.values)
+        entryCount(phase, of: duration, in: log)
+    }
+
+    /// Suspends until the record satisfies `condition` — at once if it already does, and on
+    /// task cancellation without it. The record is read anew after every write, so a write
+    /// that reaches `entries` before its wake-up is seen by whichever wake-up comes next.
+    private func settle(until condition: @escaping @Sendable ([Entry]) -> Bool) async {
+        await written.settle { [entries] _ in condition(entries.withLock { $0 }) }
+    }
+
+    /// Writes `entry` and wakes the waits. Not for use under a lock that a cancellation
+    /// handler takes: the wake-up resumes continuations (see the type documentation).
+    private func record(_ entry: Entry) {
+        entries.withLock { $0.append(entry) }
+        written.append(())
     }
 
     /// The distance to advance the base clock so a sleep of `duration` runs out even if it
@@ -176,25 +207,28 @@ extension RecordingClock: Clock {
 
     public func sleep(until deadline: Base.Instant, tolerance: Swift.Duration?) async throws {
         // Whether the caller's task was cancelled before its request went on record. The
-        // handler sets it from inside the `cancel()` call and the request is recorded under
+        // handler sets it from inside the `cancel()` call and the request is written under
         // the same lock, so the two cannot interleave (see the type documentation).
         let cancelledFirst = OSAllocatedUnfairLock(initialState: false)
         try await withTaskCancellationHandler {
             let length = base.now.duration(to: deadline)
-            let recorded = cancelledFirst.withLock { [log] cancelled in
+            let recorded = cancelledFirst.withLock { [entries] cancelled in
                 guard !cancelled else { return false }
-                log.append(Entry(phase: .requested, length: length))
+                entries.withLock { $0.append(Entry(phase: .requested, length: length)) }
                 return true
             }
             guard recorded else {
                 // Not recorded: the base clock throws for it without suspending.
                 return try await base.sleep(until: deadline, tolerance: tolerance)
             }
+            // The lock is released: waking a wait resumes a continuation, which must not
+            // happen under a lock the cancellation handler takes.
+            written.append(())
             do {
                 try await base.sleep(until: deadline, tolerance: tolerance)
-                log.append(Entry(phase: .elapsed, length: length))
+                record(Entry(phase: .elapsed, length: length))
             } catch {
-                log.append(Entry(phase: .cancelled, length: length))
+                record(Entry(phase: .cancelled, length: length))
                 throw error
             }
         } onCancel: {
