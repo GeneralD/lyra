@@ -47,10 +47,23 @@ import Foundation
 /// Reading an *absence* off the recording reaches only the sleeps that are on record. A
 /// sleep the subject has spawned but that has not called `sleep` yet is on nobody's books,
 /// so with none recorded `waitForNoPendingSleeps(of:)` returns at once and
-/// `elapsedCount(of:)` is trivially `0`. A check built on them is therefore deterministic
-/// only when the test first waited for the sleep it is about (`waitForSleep(of:after:)`),
-/// and best-effort when it cannot — a regression that arms a timer is caught unless the
-/// timer's task is scheduled later than the check reads. It never fails on correct code.
+/// `elapsedCount(of:)` is trivially `0`. A check built on them is therefore a proof only
+/// once every sleep the subject started is on record. Where the check is about a sleep that
+/// is meant to exist, the test waits for it first (`waitForSleep(of:after:)`). Where it
+/// claims that none exists there is nothing to wait for, and the test needs a signal from
+/// the subject that only arrives when no sleep is outstanding — for a Combine pipeline, the
+/// completion that `switchToLatest` withholds while its inner publisher still owes a timer
+/// (`expectFinished` in `TrackInteractorTests`).
+///
+/// That second kind of check moves the clock *without* having waited for a sleep, so a
+/// sleep the subject should not have started can be requested while time moves. Its
+/// deadline was computed by `sleep(for:)` from the `now` before the advance, and the
+/// recording reads `now` after it: the length on record is what was left of the sleep, not
+/// what was asked for — negative once the advance covered it, in which case the base clock
+/// lets it through at once. No count per length finds such a sleep, so "no timer ran out"
+/// is read off `elapsedSleeps`, which lists every sleep that ran out under whatever length
+/// it was recorded with. (A wait for a sleep is not exposed to this: the test is suspended
+/// in it, so nothing moves the clock while the sleep registers.)
 ///
 /// A request from a task that is already cancelled is not recorded: the base clock throws
 /// `CancellationError` for it without suspending, so it is never a sleep a test could
@@ -72,6 +85,14 @@ public struct RecordingClock<Base: Clock> where Base.Duration == Swift.Duration 
     /// The length of every sleep requested so far, in arrival order.
     public var sleeps: [Swift.Duration] {
         log.values.filter { $0.phase == .requested }.map(\.length)
+    }
+
+    /// The length of every sleep that ran out so far, in the order they did — under
+    /// whatever length each was recorded with, so a sleep that time overtook on its way in
+    /// (see the type documentation) is listed too. Compare it before and after to read
+    /// "no timer ran out since" without naming a length.
+    public var elapsedSleeps: [Swift.Duration] {
+        log.values.filter { $0.phase == .elapsed }.map(\.length)
     }
 
     /// How many sleeps of exactly `duration` have been requested so far.

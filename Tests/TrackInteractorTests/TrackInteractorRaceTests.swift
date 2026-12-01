@@ -271,7 +271,10 @@ struct TrackInteractorRaceTests {
         let interactor = makeInteractor(playback: playback, clock: clock)
 
         let collector = Collector<TrackUpdate>()
-        let cancellable = interactor.trackChange.sink { collector.append($0) }
+        let finished = Collector<Void>()
+        let cancellable = interactor.trackChange.sink(
+            receiveCompletion: { _ in finished.append(()) },
+            receiveValue: { collector.append($0) })
         defer { cancellable.cancel() }
 
         // Nil title/artist hits the early `guard let title, let artist`
@@ -291,16 +294,18 @@ struct TrackInteractorRaceTests {
         #expect(loading.artist == nil)
 
         // No resolved/notFound should ever follow — the guard returns Just(loading)
-        // without scheduling any async work. Best-effort: there is no debounce to wait for
-        // before moving time, so a regression that arms one is caught unless its task reaches
-        // the clock after the count below is read (correct code never fails it).
+        // without scheduling any async work. There is no debounce to wait for before moving
+        // time, so the source is ended and `trackChange` awaited to its completion instead:
+        // a debounce that reached the clock before the advance has run out and resolved by
+        // then, and one that had not keeps the pipeline open and fails the wait.
         await clock.base.advance(by: .milliseconds(500))
+        try await expectFinished(finished) { playback.subject.send(completion: .finished) }
         let resolved = collector.values.filter {
             $0.lyricsState == .resolved || $0.lyricsState == .notFound
         }
         #expect(resolved.isEmpty, "no resolution should be attempted for nil title/artist")
         #expect(
-            clock.sleepCount(of: debounce) == 0,
+            clock.elapsedSleeps.isEmpty,
             "no debounce is armed for a track without a title and artist")
     }
 }

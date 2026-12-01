@@ -128,6 +128,7 @@ struct RecordingClockTests {
         try await instant.sleep(for: .seconds(5))
         #expect(instant.elapsedCount(of: .seconds(5)) == 1)
         #expect(instant.cancelledCount(of: .seconds(5)) == 0)
+        #expect(instant.elapsedSleeps == [.seconds(5)])
 
         let parked = RecordingClock(ParkedClock())
         let sleeper = Task { try await parked.sleep(for: .seconds(5)) }
@@ -136,6 +137,21 @@ struct RecordingClockTests {
         await #expect(throws: CancellationError.self) { try await sleeper.value }
         #expect(parked.cancelledCount(of: .seconds(5)) == 1)
         #expect(parked.elapsedCount(of: .seconds(5)) == 0)
+        #expect(parked.elapsedSleeps.isEmpty)
+    }
+
+    @Test func aSleepThatTimeOvertookIsRecordedWithWhatWasLeftOfIt() async throws {
+        // What `sleep(for: .seconds(5))` hands down when the clock moves ten seconds between
+        // its `now` read and the call: a deadline five seconds behind `now`.
+        let clock = RecordingClock(InstantClock())
+        try await clock.sleep(until: clock.now.advanced(by: .seconds(-5)), tolerance: nil)
+
+        // No count per length finds it under the length that was asked for…
+        #expect(clock.sleepCount(of: .seconds(5)) == 0)
+        #expect(clock.elapsedCount(of: .seconds(5)) == 0)
+        // …but it is on record, and as run out: the reading an absence check goes by.
+        #expect(clock.sleeps == [.seconds(-5)])
+        #expect(clock.elapsedSleeps == [.seconds(-5)])
     }
 
     @Test func noPendingSleepsWaitsForEverySleepOfThatLengthToEnd() async {
