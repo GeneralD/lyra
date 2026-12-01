@@ -2,7 +2,9 @@
 
 When adding a new module (Handler, UseCase, Repository, DataSource, etc.):
 
-1. **Package.swift** — add `.target` and `.testTarget`
+1. **Package.swift** — add `.target` and `.testTarget`. Do not list
+   `DependenciesTestSupport` on the test target: the loop at the end of the
+   manifest links it into every test target (#390)
 2. **DependencyInjection** — add module to dependencies list + registration file
 3. **Documentation updates**:
    - `AGENTS.md` — update Codex-facing summary, commands, and guardrails when the
