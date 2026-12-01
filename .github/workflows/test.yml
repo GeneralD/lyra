@@ -50,10 +50,17 @@ jobs:
           #   - swift-syntax identity conflict — Papyrus uses apple/swift-syntax,
           #     swift-dependencies uses swiftlang/swift-syntax (same repo, different URL).
           #     Cannot resolve without forking upstream.
+          #   - the linker's deployment-target note for the test-support dylib (#390) —
+          #     xctest-dynamic-overlay builds `IssueReportingTestSupport` for its own
+          #     minimum macOS and links Testing / XCTest, which need a newer one. Only
+          #     test bundles load it, and lyra's manifest cannot change how it is built.
+          #     Newer SwiftPM prefixes the line with the package path under .build/,
+          #     this runner's prints it bare.
           WARNINGS=$(grep "warning:" /tmp/build.log \
             | grep -v ".build/" \
             | grep -v 'swift-syntax.*conflicts with dependency on' \
             | grep -v 'Conflicting identity for swift-syntax' \
+            | grep -Ev "ld: warning: building for macOS-[0-9.]+, but linking with dylib '@rpath/(Testing\.framework/Versions/A/Testing|libXCTestSwiftSupport\.dylib)'" \
             || true)
           if [ -n "$WARNINGS" ]; then
             echo "::error::Build produced warnings in project sources"
