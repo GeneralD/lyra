@@ -31,6 +31,20 @@ private struct InstantClock: Clock {
     func sleep(until deadline: Instant, tolerance: Duration?) async throws {}
 }
 
+/// A clock whose sleeps cancel the calling task and then return as if they had run out —
+/// what `TestClock` does to a sleep when a cancel and an advance both land between its entry
+/// check and its look at `now`.
+private struct LateCancelClock: Clock {
+    typealias Instant = ParkedClock.Instant
+
+    var now: Instant { Instant(offset: .zero) }
+    var minimumResolution: Duration { .zero }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        withUnsafeCurrentTask { $0?.cancel() }
+    }
+}
+
 /// A clock that runs `onNow` each time `now` is read — the one point a test can reach
 /// between `RecordingClock.sleep` being entered and its request going on record. Its
 /// sleeps run out at once unless the caller is cancelled.
@@ -52,9 +66,10 @@ private struct HookedClock: Clock {
 
 /// Pins the contract the TestClock suites rely on (#387): a wait resumes on the request
 /// itself, counts are per length, the "after a trigger" wait ignores what was requested
-/// before it, a cancelled caller records nothing — whether the cancel landed before the
-/// call or on its way in — and a wait whose sleep never comes ends with the test task's
-/// cancel instead of hanging.
+/// before it, a caller cancelled before its request is on record is not recorded at all
+/// (whether the cancel landed before the call or on its way in), a sleep that ends with its
+/// caller cancelled is on record as cancelled even when the base clock did not throw, and a
+/// wait whose sleep never comes ends with the test task's cancel instead of hanging.
 @Suite(.timeLimit(.minutes(1)))
 struct RecordingClockTests {
     /// How many times a race-shaped test runs. What two of them pin — that a wait does not
@@ -173,6 +188,24 @@ struct RecordingClockTests {
         #expect(parked.cancelledCount(of: .seconds(5)) == 1)
         #expect(parked.elapsedCount(of: .seconds(5)) == 0)
         #expect(parked.elapsedSleeps.isEmpty)
+    }
+
+    @Test func aSleepThatReturnsToACancelledCallerIsRecordedAsCancelled() async {
+        // The base clock does not throw, yet the caller resumes cancelled. A subject that
+        // checks for cancellation after its sleep drops the timer there, so a record saying
+        // the sleep ran out would fail a check that the timer was dropped — on a subject
+        // that dropped it.
+        let clock = RecordingClock(LateCancelClock())
+        let sleeper = Task { () -> Bool in
+            (try? await clock.sleep(for: .seconds(5))) != nil
+        }
+
+        // The base clock's normal return is passed through unchanged; only the recorded
+        // outcome reflects the cancel.
+        #expect(await sleeper.value)
+        #expect(clock.cancelledCount(of: .seconds(5)) == 1)
+        #expect(clock.elapsedCount(of: .seconds(5)) == 0)
+        #expect(clock.elapsedSleeps.isEmpty)
     }
 
     @Test func aSleepThatTimeOvertookIsRecordedWithWhatWasLeftOfIt() async throws {

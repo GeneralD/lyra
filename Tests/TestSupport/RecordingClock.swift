@@ -41,9 +41,25 @@ import os
 /// test can only read off by racing the emission the timer would have caused. The outcome
 /// is an event instead: after the clock has moved, `waitForNoPendingSleeps(of:)` returns
 /// once every sleep of a length has ended, and a timer the subject dropped shows up as
-/// cancelled where a kept one shows up as elapsed. The outcome is recorded inside `sleep`,
-/// before the subject resumes, so it is already there by the time anything the subject does
-/// next could be observed.
+/// cancelled where a kept one shows up as elapsed (what that takes for granted about the
+/// subject is spelled out below). The outcome is recorded inside `sleep`, before the
+/// subject resumes, so it is already there by the time anything the subject does next could
+/// be observed.
+///
+/// A sleep counts as cancelled when its caller is cancelled by the time it ends, whether or
+/// not the base clock threw. `TestClock` checks for cancellation on entry; after that, if
+/// `now` is already past the deadline, it returns at once without checking again. A cancel
+/// and an advance that both land in between therefore end the sleep as if it had run out —
+/// to a caller that resumes cancelled all the same. (`TestClock` throws for a cancelled
+/// sleep that did suspend; the record reads the early return the same way.)
+///
+/// "Cancelled" is a fact about the caller. It means "the subject dropped the timer" for a
+/// subject that drops a timer whose sleep ended with its task cancelled: one that lets the
+/// sleep's error propagate, or one that checks `Task.isCancelled` after a `try?`, as both
+/// of `TrackInteractorImpl`'s timers do. A subject that carries on after a `try?` without
+/// looking runs its timer's work even for a sleep on record as cancelled; for such a
+/// subject, assert on what the timer does instead of on this record. And a cancel that
+/// lands after the outcome was written leaves the sleep on record as elapsed.
 ///
 /// Reading an *absence* off the recording reaches only the sleeps that are on record. A
 /// sleep the subject has spawned but that has not called `sleep` yet is on nobody's books,
@@ -124,12 +140,16 @@ public struct RecordingClock<Base: Clock> where Base.Duration == Swift.Duration 
         count(.requested, of: duration)
     }
 
-    /// How many sleeps of exactly `duration` ran out — the base clock let them through.
+    /// How many sleeps of exactly `duration` ran out — the base clock let them through to a
+    /// caller that was not cancelled.
     public func elapsedCount(of duration: Swift.Duration) -> Int {
         count(.elapsed, of: duration)
     }
 
-    /// How many sleeps of exactly `duration` were cancelled — the subject dropped them.
+    /// How many sleeps of exactly `duration` ended with their caller cancelled: the base
+    /// clock threw, or it returned to a caller that had been cancelled meanwhile. Whether
+    /// that means the subject dropped the timer is up to the subject (see the type
+    /// documentation).
     public func cancelledCount(of duration: Swift.Duration) -> Int {
         count(.cancelled, of: duration)
     }
@@ -226,7 +246,10 @@ extension RecordingClock: Clock {
             written.append(())
             do {
                 try await base.sleep(until: deadline, tolerance: tolerance)
-                record(Entry(phase: .elapsed, length: length))
+                // A base clock may return without throwing to a caller that was cancelled
+                // meanwhile. The caller resumes cancelled either way, so that is how the
+                // sleep ended (see the type documentation).
+                record(Entry(phase: Task.isCancelled ? .cancelled : .elapsed, length: length))
             } catch {
                 record(Entry(phase: .cancelled, length: length))
                 throw error
