@@ -78,6 +78,11 @@ struct RecordingClockTests {
     /// A single run lets a wait that ignores its count slip through some of the time; every
     /// run is a fresh clock, so the chance that all of them slip through shrinks with each
     /// one. A correct wait passes every run, so the repetition costs nothing but time.
+    ///
+    /// A third pins that a wait is *woken* by an outcome recorded while it waits. That can
+    /// only be seen when the wait has started before the outcome is on record — one that
+    /// starts later finds it there and returns without being woken — and which comes first
+    /// is also a coin flip.
     private static let attempts = 20
 
     @Test func recordsTheRequestedLengthAtEntry() async throws {
@@ -223,26 +228,32 @@ struct RecordingClockTests {
     }
 
     @Test func noPendingSleepsWaitsForEverySleepOfThatLengthToEnd() async {
-        let clock = RecordingClock(ParkedClock())
-        let sleepers = [
-            Task { try await clock.sleep(for: .seconds(5)) },
-            Task { try await clock.sleep(for: .seconds(5)) },
-        ]
-        #expect(await clock.waitForSleeps(of: .seconds(5), count: 2))
+        for _ in 0..<Self.attempts {
+            let clock = RecordingClock(ParkedClock())
+            let sleepers = [
+                Task { try await clock.sleep(for: .seconds(5)) },
+                Task { try await clock.sleep(for: .seconds(5)) },
+            ]
+            #expect(await clock.waitForSleeps(of: .seconds(5), count: 2))
 
-        // Both are still pending: the wait has to be released by the cancels, not by luck.
-        // It runs in a child task, not a `Task`: were the outcomes recorded without waking
-        // it, the suite's time limit cancels it along with the test, and the test ends with
-        // that failure. Nothing would cancel a `Task`, and the test would never end.
-        async let released = clock.waitForNoPendingSleeps(of: .seconds(5))
-        sleepers[0].cancel()
-        sleepers[1].cancel()
-        #expect(await released)
-        #expect(clock.cancelledCount(of: .seconds(5)) == 2)
+            // Both sleeps are still pending, so a wait that starts before the cancels are
+            // recorded has to be woken by them. The test cannot see which comes first: a
+            // wait that starts late finds both outcomes already on record and returns
+            // without being woken, and in that run a clock that never wakes its waits
+            // passes too. Hence the repetition (see `attempts`).
+            // The wait runs in a child task, not a `Task`: left unwoken, it is cancelled
+            // with the test by the suite's time limit, and the test ends with that
+            // failure. Nothing would cancel a `Task`, and the test would never end.
+            async let released = clock.waitForNoPendingSleeps(of: .seconds(5))
+            sleepers[0].cancel()
+            sleepers[1].cancel()
+            #expect(await released)
+            #expect(clock.cancelledCount(of: .seconds(5)) == 2)
 
-        // A length nothing ever asked for has nothing pending — which is also why this wait
-        // says nothing about a sleep that has not been requested yet.
-        #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(300)))
+            // A length nothing ever asked for has nothing pending — which is also why this
+            // wait says nothing about a sleep that has not been requested yet.
+            #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(300)))
+        }
     }
 
     @Test func cancellationEndsAWaitForSleepsThatNeverEnd() async {
