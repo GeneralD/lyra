@@ -9,77 +9,8 @@ import Testing
 
 // MARK: - Stubs
 
-/// Replays a `CurrentValueSubject` (initial `nil` included) the way the live use case's
-/// `AsyncStream` does, and records every time the interactor's consumer loop asks for its
-/// next value.
-///
-/// The loop calls `next()` for value *k + 1* only after the body for value *k* — a plain
-/// synchronous `send` through the Combine pipeline — has returned. So once `pulls` holds
-/// *k + 1* entries, value *k* has been fully taken in: its effect on the pipeline (a
-/// `switchToLatest` cancelling the armed grace, the scan swallowing a repeated `nil`) has
-/// happened, and nothing was sent through the pipeline to learn that. That is the
-/// sentinel a "nothing more happens" check needs: any update the test sent just to prove
-/// the ingestion would itself cancel the very timer the check is about.
-///
-/// The number of values to wait for is what the stub *handed the loop* (`yielded`), not
-/// what the test sent: a value sent before the loop subscribes replaces the replayed one
-/// instead of adding to it, so a count of `send` calls would run ahead of the loop and
-/// the wait would never end.
-private final class StubPlaybackUseCase: PlaybackUseCase, @unchecked Sendable {
-    private let subject = CurrentValueSubject<NowPlaying?, Never>(nil)
-    private let yielded = Collector<Void>()
-    private let pulls = Collector<Void>()
-
-    func send(_ value: NowPlaying?) {
-        subject.send(value)
-    }
-
-    /// Ends the stream: the interactor's loop returns and its pipelines finish, once no timer
-    /// they hold is left pending (`expectFinished`).
-    func finish() {
-        subject.send(completion: .finished)
-    }
-
-    /// Suspends until the interactor has taken in every value handed to it so far, and
-    /// returns whether it has — `false` only when the wait was cancelled first. Call it once
-    /// the loop is known to be running (a sleep it armed has reached the clock).
-    func waitUntilIngested() async -> Bool {
-        let target = yielded.count + 1
-        await pulls.waitForCount(target)
-        return pulls.count >= target
-    }
-
-    func fetchNowPlaying() async -> NowPlaying? { nil }
-
-    func observeNowPlaying() -> AsyncStream<NowPlaying?> {
-        let (upstream, continuation) = AsyncStream<NowPlaying?>.makeStream()
-        let cancellable = subject.sink(
-            receiveCompletion: { _ in continuation.finish() },
-            receiveValue: { [yielded] in
-                yielded.append(())
-                continuation.yield($0)
-            }
-        )
-        continuation.onTermination = { _ in cancellable.cancel() }
-        let source = Source(upstream.makeAsyncIterator())
-        return AsyncStream(unfolding: { [pulls] in
-            pulls.append(())
-            return await source.next()
-        })
-    }
-
-    func elapsedTime(for np: NowPlaying) -> TimeInterval? { np.rawElapsed }
-
-    /// Holds the buffered stream's iterator so the unfolding stream can pull from it; the
-    /// interactor's loop is its only consumer.
-    private final class Source: @unchecked Sendable {
-        private var iterator: AsyncStream<NowPlaying?>.Iterator
-
-        init(_ iterator: AsyncStream<NowPlaying?>.Iterator) { self.iterator = iterator }
-
-        func next() async -> NowPlaying?? { await iterator.next() }
-    }
-}
+// The playback source is `PullRecordingPlaybackUseCase` (`TimerFixtures.swift`), shared with
+// `TrackInteractorRaceTests`.
 
 private struct InstantMetadataUseCase: MetadataUseCase, Sendable {
     func resolve(track: Track) async -> Track? { nil }
@@ -114,7 +45,7 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 // MARK: - Helpers
 
 private func makeInteractor(
-    playback: StubPlaybackUseCase,
+    playback: PullRecordingPlaybackUseCase,
     clock: RecordedClock
 ) -> TrackInteractorImpl {
     withDependencies {
@@ -139,15 +70,15 @@ private func nowPlaying(
         duration: nil, rawElapsed: nil, playbackRate: playbackRate, timestamp: nil)
 }
 
-/// Sends `track`, waits for the debounce it starts to reach the clock, then advances over it.
-/// Advancing before the sleep is requested would move `now` past a deadline the sleep has
-/// not been asked for yet, and no later advance short of the full 300 ms would wake it; the
-/// step goes a hair past the deadline (`elapsing`) so a sleep the base clock registers a
-/// moment after its request is still run out.
+/// Sends `track` with its debounce armed — on the clock, and the track taken in
+/// (`send(_:arming:via:on:)`) — then advances over it. The step goes a hair past the deadline
+/// (`elapsing`) so a sleep the base clock registers a moment after its request is still run
+/// out.
 private func resolve(
-    _ track: NowPlaying, via playback: StubPlaybackUseCase, on clock: RecordedClock
+    _ track: NowPlaying, via playback: PullRecordingPlaybackUseCase, on clock: RecordedClock,
+    sourceLocation: SourceLocation = #_sourceLocation
 ) async throws {
-    try #require(await clock.waitForSleep(of: debounce) { playback.send(track) })
+    try await send(track, arming: debounce, via: playback, on: clock, sourceLocation: sourceLocation)
     await clock.base.advance(by: clock.elapsing(debounce))
 }
 
@@ -177,7 +108,7 @@ struct TrackInteractorClearTests {
 
     @Test("nil NowPlaying persisting past the grace emits one .idle clear update")
     func sustainedNilClearsDisplay() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
@@ -193,7 +124,7 @@ struct TrackInteractorClearTests {
 
         // The grace is on the clock before time moves, so what follows is measured
         // against its real 5 s deadline.
-        try #require(await clock.waitForSleep(of: grace) { playback.send(nil) })
+        try await send(nil, arming: grace, via: playback, on: clock)
 
         // Inside the grace window nothing clears.
         await clock.base.advance(by: .seconds(4))
@@ -242,7 +173,7 @@ struct TrackInteractorClearTests {
 
     @Test("nil recovering inside the grace emits no clear")
     func transientNilKeepsDisplay() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
@@ -253,7 +184,7 @@ struct TrackInteractorClearTests {
         try await resolve(nowPlaying(title: "Track A", artist: "Artist A"), via: playback, on: clock)
         _ = try #require(await collector.waitFor { $0.lyricsState == .resolved })
 
-        try #require(await clock.waitForSleep(of: grace) { playback.send(nil) })
+        try await send(nil, arming: grace, via: playback, on: clock)
         await clock.base.advance(by: .seconds(3))
 
         // The grace is still pending on the clock when Track B arrives; B must cancel it.
@@ -268,7 +199,7 @@ struct TrackInteractorClearTests {
 
     @Test("same track returning after a clear re-resolves")
     func resumedTrackResolvesAgain() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
@@ -279,7 +210,7 @@ struct TrackInteractorClearTests {
         try await resolve(nowPlaying(title: "Track A", artist: "Artist A"), via: playback, on: clock)
         _ = try #require(await collector.waitFor { $0.lyricsState == .resolved })
 
-        try #require(await clock.waitForSleep(of: grace) { playback.send(nil) })
+        try await send(nil, arming: grace, via: playback, on: clock)
         await clock.base.advance(by: .seconds(6))
         _ = try #require(await collector.waitFor { $0.lyricsState == .idle })
 
@@ -297,7 +228,7 @@ struct TrackInteractorClearTests {
 
     @Test("artwork emits nil when the clear fires")
     func artworkClears() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
@@ -309,7 +240,7 @@ struct TrackInteractorClearTests {
             nowPlaying(title: "Track A", artist: "Artist A", artworkData: Data([1, 2, 3])))
         _ = try #require(await collector.waitFor { $0 == Data([1, 2, 3]) })
 
-        try #require(await clock.waitForSleep(of: grace) { playback.send(nil) })
+        try await send(nil, arming: grace, via: playback, on: clock)
         await clock.base.advance(by: .seconds(6))
 
         _ = try #require(await collector.waitFor { $0 == nil })
@@ -317,7 +248,7 @@ struct TrackInteractorClearTests {
 
     @Test("artist-drop events (mute) never trigger a clear")
     func mutedArtistStaysDisplayed() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
@@ -356,7 +287,7 @@ struct TrackInteractorClearTests {
 
     @Test("a suppressed report inside the grace cancels the pending clear")
     func suppressedCancelsGrace() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 
@@ -367,7 +298,7 @@ struct TrackInteractorClearTests {
         try await resolve(nowPlaying(title: "Track A", artist: "Artist A"), via: playback, on: clock)
         _ = try #require(await collector.waitFor { $0.lyricsState == .resolved })
 
-        try #require(await clock.waitForSleep(of: grace) { playback.send(nil) })
+        try await send(nil, arming: grace, via: playback, on: clock)
         await clock.base.advance(by: .seconds(3))
 
         // A titled client answering again — even a muted-style report whose
@@ -386,14 +317,14 @@ struct TrackInteractorClearTests {
 
         // A nil run that starts *after* the suppressed report is a new run:
         // it arms a fresh grace and clears on expiry.
-        try #require(await clock.waitForSleep(of: grace) { playback.send(nil) })
+        try await send(nil, arming: grace, via: playback, on: clock)
         await clock.base.advance(by: .seconds(6))
         _ = try #require(await collector.waitFor { $0.lyricsState == .idle })
     }
 
     @Test("pause (rate 0) never triggers a clear and still reaches playbackPosition")
     func pausedClientStaysDisplayed() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let clock = RecordedClock(TestClock())
         let interactor = makeInteractor(playback: playback, clock: clock)
 

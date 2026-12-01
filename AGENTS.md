@@ -253,7 +253,17 @@ Shared conventions:
   (a `Task` spawned from a Combine subscription) is advanced only after it
   has registered: wrap the clock in `RecordingClock` (`Tests/TestSupport`,
   #387), trigger through `waitForSleep(of:after:)`, and advance
-  `clock.base` by `elapsing(_:)`. `TestClock.advance` yields a fixed number
+  `clock.base` by `elapsing(_:)`. If that task sends its result on a
+  `PassthroughSubject` and is started when that `PassthroughSubject` is
+  subscribed to, also wait until the subject has finished taking in the
+  trigger before advancing (`send(_:arming:via:on:)` in
+  `Tests/TrackInteractorTests/TimerFixtures.swift`): the downstream request
+  for output reaches the `PassthroughSubject` one step after the task
+  starts, and anything sent before that request is dropped. A stub source
+  that replays a `CurrentValueSubject` orders the consumer's subscription
+  against `send` under one lock (`PullRecordingPlaybackUseCase`): a `send`
+  racing the replay can otherwise be delivered ahead of the stale replayed
+  value. `TestClock.advance` yields a fixed number
   of times before moving `now`, so a `Task.yield()` before it is a guess and
   a late sleep counts from the new `now` until `.timeLimit`. Read an absence
   off the recorded outcome (`waitForNoPendingSleeps(of:)`, then
