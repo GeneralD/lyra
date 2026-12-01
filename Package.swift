@@ -948,3 +948,13 @@ let package = Package(
         ),
     ]
 )
+
+// Every test target links `DependenciesTestSupport` (#390). Without it, swift-issue-reporting
+// finds the running test by reading Swift Testing's `Test` through a hand-copied layout, which
+// stops matching whenever the toolchain's Testing library changes that type: on Swift 6.4 the
+// test process dies with SIGTRAP on the first `@Dependency` access. Appended here rather than
+// listed per target so that a new test target cannot miss it.
+for target in package.targets where target.isTest {
+    target.dependencies.append(
+        .product(name: "DependenciesTestSupport", package: "swift-dependencies"))
+}
