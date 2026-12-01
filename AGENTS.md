@@ -257,8 +257,13 @@ Shared conventions:
   of times before moving `now`, so a `Task.yield()` before it is a guess and
   a late sleep counts from the new `now` until `.timeLimit`. Read an absence
   off the recorded outcome (`waitForNoPendingSleeps(of:)`, then
-  `elapsedCount(of:)` / `cancelledCount(of:)`): deterministic after waiting
-  for that sleep's registration, best-effort otherwise.
+  `elapsedCount(of:)` / `cancelledCount(of:)`) only once every timer the
+  subject armed is on record: wait for that sleep's registration, or — where
+  no timer is meant to be armed, so there is none to wait for — end the
+  source and await the pipeline's completion (`expectFinished`), which a
+  timer still short of the clock keeps from arriving, then compare
+  `elapsedSleeps` (any length: a sleep requested while `now` moved is
+  recorded with what was left of it, not with the length asked for).
 - A test double that models time does not sleep either: a probe that never
   answers parks on `suspendUntilCancelled()` (`Tests/TestSupport`, #353) —
   the subject's cancel resumes it with `true`; its own guardrail (default
