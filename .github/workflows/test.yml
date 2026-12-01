@@ -60,7 +60,7 @@ jobs:
             | grep -v ".build/" \
             | grep -v 'swift-syntax.*conflicts with dependency on' \
             | grep -v 'Conflicting identity for swift-syntax' \
-            | grep -Ev "ld: warning: building for macOS-[0-9.]+, but linking with dylib '@rpath/(Testing\.framework/|libXCTestSwiftSupport\.dylib')" \
+            | grep -Ev "ld: warning: building for macOS-[0-9.]+, but linking with dylib '@rpath/(Testing\.framework/Versions/A/Testing|libXCTestSwiftSupport\.dylib)'" \
             || true)
           if [ -n "$WARNINGS" ]; then
             echo "::error::Build produced warnings in project sources"
