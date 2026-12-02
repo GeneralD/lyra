@@ -214,8 +214,9 @@ Shared conventions:
   the overlay never blacks out; removing all wallpaper tears the player down and
   detaches the layer, restoring the transparent backing rather than leaving a
   black surface; the screen reload re-resolves layout (and, since #355, the
-  occlusion-pause verdict) via `resolveState(previousScreen:wasPaused:)` /
-  `resolveLayout()` (the `previousScreen` argument scopes the pause/resume
+  occlusion-pause verdict) by queueing a `resolveState(previousScreen:wasPaused:)`
+  resolution behind any that is still waiting for its window snapshot (#376;
+  the `previousScreen` argument scopes the pause/resume
   hysteresis to the screen it was measured on, so a `.vacant` re-selection
   cannot inherit another screen's hysteresis) and restarts the unified
   vacant/occlusion-pause poll on a new
