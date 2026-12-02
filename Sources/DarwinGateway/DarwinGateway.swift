@@ -246,31 +246,17 @@ extension DarwinGateway: ProcessGateway {
                 return
             }
 
-            let reader = pipe.fileHandleForReading
-            // Deliver lines from within Swift's cooperative pool (a `Task`) rather
-            // than a raw `DispatchQueue.global()` thread. A consumer whose calling
-            // thread is blocked — the `lyra track` one-shot bridges async→sync via
-            // a `DispatchSemaphore` (see `AsyncRunnableCommand`) — was never resumed
-            // when the first line was yielded from a GCD thread, so `lyra track`
-            // hung indefinitely with no now-playing session present (#295). The
-            // daemon dodged it only because `NSApplication.run()` keeps the main
-            // run loop spinning. `FileHandle.AsyncBytes.lines` splits on newlines
-            // and emits the trailing unterminated line at EOF, so the line-parsing
-            // contract is unchanged.
-            let readerTask = Task {
-                // A read failure is indistinguishable from end-of-stream for this
-                // non-throwing line stream — the DataSource treats either as EOF —
-                // so `try?` intentionally ends the loop on both.
-                var lines = reader.bytes.lines.makeAsyncIterator()
-                while let line = try? await lines.next() {
-                    continuation.yield(line)
-                }
-                continuation.finish()
-            }
+            // Read off the cooperative pool (#401): `FileHandle.AsyncBytes` waits in `read(2)`
+            // on a cooperative thread and reads one handle at a time for the whole process,
+            // so a quiet child held a thread and every other `AsyncBytes` read behind it.
+            // Each line goes out as soon as it is read: `lyra track` once hung with no
+            // now-playing session because `readData(ofLength: 4096)` returns only when it
+            // has 4096 bytes or EOF, and the helper's short first line never filled it (#295).
+            let reader = PipeLineReader(pipe.fileHandleForReading)
+            reader.start(onLine: { continuation.yield($0) }, onEnd: { continuation.finish() })
             continuation.onTermination = { _ in
+                reader.stop()
                 task.terminate()
-                try? reader.close()
-                readerTask.cancel()
             }
         }
     }
