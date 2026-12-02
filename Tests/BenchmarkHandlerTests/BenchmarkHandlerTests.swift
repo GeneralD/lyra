@@ -257,11 +257,11 @@ struct RunTests {
         let updates = Collector<BenchmarkUpdate>()
         let handler = clockedHandler(clock, gateway: gateway)
 
-        async let drained: Void = drain(handler.run(scenarios: [.idle], duration: 1), into: updates)
+        async let drained: Void = drain(handler.run(scenarios: [.idle], duration: 0.9), into: updates)
 
-        // Both the scenario's 1 s and the updater's first 250 ms are on the clock before it
-        // first moves, so their deadlines are start + 1 s and start + 250 ms.
-        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        // Both the scenario's 900 ms and the updater's first 250 ms are on the clock before it
+        // first moves, so their deadlines are start + 900 ms and start + 250 ms.
+        #expect(await clock.waitForSleeps(of: .seconds(0.9), count: 1))
         for step in 1...3 {
             #expect(await clock.waitForSleeps(of: tick, count: step))
             await clock.base.advance(by: clock.elapsing(tick))
@@ -270,10 +270,13 @@ struct RunTests {
             #expect(liveCount(updates.values) == step)
         }
 
-        // Each move overshoots by a step, so the fourth 250 ms sleep is due at start + 1.003 s:
-        // moving to start + 1.001 s ends the scenario and leaves that sleep pending.
+        // Each updater sleep is due 250 ms after the previous one woke. `advance` moves `now`
+        // to each deadline it passes before reaching its target, so a wake lands anywhere from
+        // that deadline to the target: the third sleep is due by start + 752 ms, and the fourth
+        // no earlier than start + 1 s. Moving to start + 901 ms ends the scenario between the
+        // two and leaves the fourth pending.
         #expect(await clock.waitForSleeps(of: tick, count: 4))
-        await clock.base.advance(to: start.advanced(by: clock.elapsing(.seconds(1))))
+        await clock.base.advance(to: start.advanced(by: clock.elapsing(.seconds(0.9))))
         await drained
 
         let received = updates.values
