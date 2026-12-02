@@ -1,4 +1,5 @@
 import Foundation
+import TestSupport
 import Testing
 
 @testable import DarwinGateway
@@ -8,20 +9,30 @@ struct DarwinGatewayRunStreamingTests {
     private let gateway = DarwinGateway()
 
     @Test("delivers the first line before the child process exits (#295)", .timeLimit(.minutes(1)))
-    func deliversFirstLineBeforeProcessExit() async {
+    func deliversFirstLineBeforeProcessExit() async throws {
         // The child emits one line, then blocks. The stream must deliver that
         // first line promptly — not wait for the process to finish. This is the
         // regression path for #295: the first line never reached a consumer
         // whose calling thread was blocked on a semaphore, because it was
         // yielded from a raw GCD thread instead of the cooperative pool.
-        let stream = gateway.runStreaming(
-            executable: "/bin/sh", arguments: ["-c", "printf 'ready\\n'; sleep 30"])
-        var iterator = stream.makeAsyncIterator()
+        //
+        // `exec` turns the shell into the sleep, so the process that holds the pipe
+        // is the one `runStreaming` started, under the pid the line reports. Ending
+        // the stream terminates it, and the reader's blocking read sees EOF at once.
+        // Without `exec`, only the shell was terminated: its `sleep 30` kept the pipe
+        // open, and the read held a cooperative thread for the whole 30 s (#400).
+        let pid: pid_t
+        do {
+            let stream = gateway.runStreaming(
+                executable: "/bin/sh", arguments: ["-c", "printf 'ready %s\\n' $$; exec sleep 30"])
+            var iterator = stream.makeAsyncIterator()
+            let first = try #require(await iterator.next())
+            let fields = first.split(separator: " ")
+            #expect(fields.first == "ready")
+            pid = try #require(fields.last.flatMap { pid_t($0) })
+        }  // Releasing the stream and its iterator runs onTermination.
 
-        let first = await iterator.next()
-
-        #expect(first == "ready")
-        // Dropping the iterator terminates the still-sleeping child via onTermination.
+        #expect(await pollUntil { kill(pid, 0) != 0 })
     }
 
     @Test("delivers many lines in order", .timeLimit(.minutes(1)))
