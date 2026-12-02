@@ -26,10 +26,11 @@ struct LineSplitter: Sendable {
             .compactMap(Self.line(from:))
     }
 
-    /// Returns the last line when the output ended without a `\n`, and empties the buffer.
+    /// Returns the last line when the output ended without a `\n`, and empties the buffer. A
+    /// `\r` at its end stays, since no `\n` follows it.
     mutating func finish() -> String? {
         defer { pending = Data() }
-        return Self.line(from: pending[...])
+        return pending.isEmpty ? nil : String(decoding: pending, as: UTF8.self)
     }
 
     private static func line(from bytes: Data.SubSequence) -> String? {

@@ -40,6 +40,8 @@ struct LineSplitterTests {
     @Test("ends a line at \\n only: a lone \\r, U+0085, U+2028 and U+2029 stay inside it")
     func otherBreaksStayInside() {
         #expect(lines(["a\rb\n"]) == ["a\rb"])
+        // At EOF too: no `\n` follows the `\r`, so it is not the `\r` of a `\r\n`.
+        #expect(lines(["a\r"]) == ["a\r"])
         #expect(lines(["a\u{85}b\u{2028}c\u{2029}d\n"]) == ["a\u{85}b\u{2028}c\u{2029}d"])
     }
 
