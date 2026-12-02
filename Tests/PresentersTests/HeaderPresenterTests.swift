@@ -97,6 +97,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 #expect(presenter.titleStyle.fontSize == 24)
                 #expect(presenter.titleStyle.fontWeight == "heavy")
@@ -115,6 +116,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 #expect(presenter.artworkSize == 128)
                 #expect(presenter.artworkOpacity == 0.5)
@@ -138,6 +140,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(update)
                 await settle(presenter.$titlePhase) { $0 == .revealed }
@@ -163,6 +166,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 // First send a valid track and wait for decode to complete
                 subject.send(TrackUpdate(title: "Song", artist: "Artist"))
@@ -200,6 +204,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(TrackUpdate(title: "Song", artist: "Artist"))
                 await settle(presenter.$titlePhase) { $0 == .revealing }
@@ -252,6 +257,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(
                     TrackUpdate(title: "Song", artist: "Artist", lyricsState: .loading, aiResolving: true))
@@ -269,8 +275,6 @@ struct HeaderPresenterTests {
                 await clock.advance(by: .milliseconds(300))
                 #expect(presenter.titlePhase == .revealing)
                 #expect(presenter.titleColor == Self.processing)
-
-                presenter.stop()
             }
         }
 
@@ -285,6 +289,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(
                     TrackUpdate(title: "Song", artist: "Artist", lyricsState: .loading, aiResolving: true))
@@ -313,6 +318,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(TrackUpdate(title: "Song", artist: "Artist", lyricsState: .resolved))
                 await settle(presenter.$titlePhase) { $0 == .revealed }
@@ -395,6 +401,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 #expect(presenter.titleStyle.fontSize == 18)
                 #expect(presenter.artworkSize == 96)
@@ -435,6 +442,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(
                     TrackUpdate(title: "Song", artist: "Artist", lyricsState: .loading, aiResolving: true))
@@ -486,6 +494,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 // charsets = [.symbols] → pool[0] == "†" → placeholderLength 2 → "††".
                 subject.send(
@@ -507,8 +516,6 @@ struct HeaderPresenterTests {
                 await settle(presenter.$displayTitle) { $0 == "ΑΑ" }
 
                 #expect(presenter.displayTitle == "ΑΑ")
-
-                presenter.stop()
             }
         }
     }
