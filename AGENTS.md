@@ -41,10 +41,11 @@ swift .claude/scripts/check-overlay.swift
 ```
 
 A stalled or timed-out CI `test` job leaves a `test-process-samples-attempt-N` artifact
-(`gh run download <run-id> -n test-process-samples-attempt-1`): every 15 s, a `sample` of
-each test process the step started, the step's process list and the runner's busiest
-processes, plus the runner's CPU count, written by `scripts/sample-test-processes.sh`
-(#398).
+(`gh run download <run-id> -n test-process-samples-attempt-1 -D "$(mktemp -d)"`; without
+`-D` the files land in the current directory, and "Re-run all jobs" deletes the earlier
+attempt's artifacts, so download first): every 15 s, a `sample` of each test process the
+step started, the step's process list and the runner's busiest processes, plus the
+runner's CPU count, written by `scripts/sample-test-processes.sh` (#398).
 
 ## Project Summary
 

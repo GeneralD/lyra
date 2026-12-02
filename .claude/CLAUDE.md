@@ -32,10 +32,17 @@ installed, follow `.claude/rules/dev-verification.md` (stop the brew service ->
 run `.build/debug/lyra daemon` in the foreground -> restore the service).
 
 When the CI `test` job stalls or hits its time limit, download that attempt's
-`test-process-samples-attempt-N` artifact (`gh run download <run-id> -n
-test-process-samples-attempt-1`). `scripts/sample-test-processes.sh` writes it from the
-test step: every 15 s, a `sample` of each test process the step started, the step's
-process list and the runner's busiest processes, plus the runner's CPU count (#398).
+`test-process-samples-attempt-N` artifact into an empty directory outside the
+repository (without `-D` the files land in the current directory), and do it before
+"Re-run all jobs", which deletes the earlier attempt's artifacts:
+
+```sh
+gh run download <run-id> -n test-process-samples-attempt-1 -D "$(mktemp -d)"
+```
+
+`scripts/sample-test-processes.sh` writes it from the test step: every 15 s, a `sample`
+of each test process the step started, the step's process list and the runner's busiest
+processes, plus the runner's CPU count (#398).
 
 ## Architecture
 
