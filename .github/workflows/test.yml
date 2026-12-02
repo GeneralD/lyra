@@ -116,8 +116,11 @@ jobs:
 
       - name: Upload test process samples
         # Whatever the test step's outcome, including its time limit (#398). One artifact
-        # per attempt, so a re-run keeps the stalled attempt's samples.
+        # per attempt: "Re-run failed jobs" keeps the earlier attempt's artifacts, so they
+        # need distinct names ("Re-run all jobs" deletes them; download those first).
+        # Diagnostics only: a failed upload must not turn a passing run red.
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: test-process-samples-attempt-${{ github.run_attempt }}

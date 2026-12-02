@@ -14,9 +14,11 @@
 #                          never touched.
 # <out-dir>/errors.txt     the samples that could not be taken.
 #
-# SwiftPM runs XCTest and Swift Testing in a helper process, one per test target on newer
-# toolchains, so most test processes live for well under a second and are seldom sampled.
-# A stalled one lives for minutes and is sampled on every tick.
+# SwiftPM runs XCTest and Swift Testing in a helper process. CI's toolchain (Swift Testing
+# 1902) runs the whole package in one helper per `swift test` call, which lives about 12 s
+# in a green run, so a green run is sampled only when a tick falls inside that window.
+# Newer toolchains (2403) start one helper per test target, each living well under a
+# second. A stalled helper lives for minutes and is sampled on every tick.
 #
 # It never fails the step and never holds it up: every command may fail, it writes nothing
 # to the caller's output, and it stops on SIGTERM between two commands or after
