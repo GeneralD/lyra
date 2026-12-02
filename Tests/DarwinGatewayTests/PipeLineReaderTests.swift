@@ -13,8 +13,8 @@ struct PipeLineReaderTests {
         let ends = Collector<Void>()
         let reader = PipeLineReader(pipe.fileHandleForReading)
         reader.start(onLine: { lines.append($0) }, onEnd: { ends.append(()) })
-        // A call the dispatch source had already queued when `stop()` ran: reading the
-        // closed handle would raise, so the handler must return before it reads.
+        // A call the dispatch source had already queued when `stop()` ran. Without the
+        // check it reads the closed handle as EOF and ends the reader a second time.
         let queued = try #require(pipe.fileHandleForReading.readabilityHandler)
 
         reader.stop()
