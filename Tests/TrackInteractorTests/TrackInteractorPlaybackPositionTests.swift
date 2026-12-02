@@ -9,24 +9,6 @@ import Testing
 
 // MARK: - Stubs
 
-private final class StubPlaybackUseCase: PlaybackUseCase, @unchecked Sendable {
-    let subject = CurrentValueSubject<NowPlaying?, Never>(nil)
-
-    func fetchNowPlaying() async -> NowPlaying? { nil }
-
-    func observeNowPlaying() -> AsyncStream<NowPlaying?> {
-        AsyncStream { continuation in
-            let cancellable = subject.sink(
-                receiveCompletion: { _ in continuation.finish() },
-                receiveValue: { continuation.yield($0) }
-            )
-            continuation.onTermination = { _ in cancellable.cancel() }
-        }
-    }
-
-    func elapsedTime(for np: NowPlaying) -> TimeInterval? { np.rawElapsed }
-}
-
 private struct InstantMetadataUseCase: MetadataUseCase, Sendable {
     func resolve(track: Track) async -> Track? { nil }
     func resolveCandidates(track: Track) async -> [Track] { [] }
@@ -49,7 +31,7 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 
 // MARK: - Helpers
 
-private func makeInteractor(playback: StubPlaybackUseCase) -> TrackInteractorImpl {
+private func makeInteractor(playback: PullRecordingPlaybackUseCase) -> TrackInteractorImpl {
     withDependencies {
         $0.continuousClock = ImmediateClock()
         $0.playbackUseCase = playback
@@ -68,14 +50,14 @@ struct TrackInteractorPlaybackPositionTests {
 
     @Test("playbackPosition emits snapshot (rawElapsed / timestamp / playbackRate) verbatim from NowPlaying")
     func emitsSnapshotFields() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<PlaybackPosition>()
         let cancellable = interactor.playbackPosition.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
         let ts = Date(timeIntervalSinceReferenceDate: 1_000_000)
-        playback.subject.send(
+        playback.send(
             NowPlaying(
                 title: "Song", artist: "Artist", artworkData: nil,
                 duration: 200, rawElapsed: 42, playbackRate: 1.5, timestamp: ts))
@@ -89,13 +71,13 @@ struct TrackInteractorPlaybackPositionTests {
 
     @Test("playbackPosition propagates nil rawElapsed / timestamp and rate 0 (paused) gracefully")
     func emitsNilSnapshotFields() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<PlaybackPosition>()
         let cancellable = interactor.playbackPosition.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        playback.subject.send(
+        playback.send(
             NowPlaying(
                 title: "Song", artist: "Artist", artworkData: nil,
                 duration: nil, rawElapsed: nil, playbackRate: 0, timestamp: nil))
@@ -109,7 +91,7 @@ struct TrackInteractorPlaybackPositionTests {
 
     @Test("playbackPosition emits multiple snapshots when NowPlaying changes")
     func emitsMultipleSnapshots() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<PlaybackPosition>()
         let cancellable = interactor.playbackPosition.sink { collector.append($0) }
@@ -118,13 +100,13 @@ struct TrackInteractorPlaybackPositionTests {
         let t1 = Date(timeIntervalSinceReferenceDate: 1_000_000)
         let t2 = Date(timeIntervalSinceReferenceDate: 1_000_010)
 
-        playback.subject.send(
+        playback.send(
             NowPlaying(
                 title: "Song A", artist: "Artist", artworkData: nil,
                 duration: 200, rawElapsed: 10, playbackRate: 1.0, timestamp: t1))
         await collector.waitForCount(1)
 
-        playback.subject.send(
+        playback.send(
             NowPlaying(
                 title: "Song B", artist: "Artist", artworkData: nil,
                 duration: 200, rawElapsed: 0, playbackRate: 1.0, timestamp: t2))
@@ -140,14 +122,14 @@ struct TrackInteractorPlaybackPositionTests {
 
     @Test("playbackPosition suppresses 'volume mute' transition (same title, artist disappears)")
     func volumeMutePatternSuppressed() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<PlaybackPosition>()
         let cancellable = interactor.playbackPosition.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
         // First: title with non-empty artist -> emits
-        playback.subject.send(
+        playback.send(
             NowPlaying(
                 title: "Song", artist: "Artist", artworkData: nil,
                 duration: nil, rawElapsed: 1, playbackRate: 1, timestamp: nil))
@@ -155,14 +137,14 @@ struct TrackInteractorPlaybackPositionTests {
 
         // Second: same title, artist degrades to empty (system mute / lookup hiccup).
         // activeNowPlaying.compactMap returns nil for this pattern (line 30) — suppressed.
-        playback.subject.send(
+        playback.send(
             NowPlaying(
                 title: "Song", artist: "", artworkData: nil,
                 duration: nil, rawElapsed: 2, playbackRate: 1, timestamp: nil))
 
         // Third: artist returns -> emits again. Awaiting count==2 here proves
         // the second send did NOT emit (otherwise count would already be >=2).
-        playback.subject.send(
+        playback.send(
             NowPlaying(
                 title: "Song", artist: "Artist", artworkData: nil,
                 duration: nil, rawElapsed: 3, playbackRate: 1, timestamp: nil))

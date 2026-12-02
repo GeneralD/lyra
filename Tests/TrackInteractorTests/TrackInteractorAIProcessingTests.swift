@@ -9,24 +9,6 @@ import Testing
 
 // MARK: - Stubs
 
-private final class StubPlaybackUseCase: PlaybackUseCase, @unchecked Sendable {
-    let subject = CurrentValueSubject<NowPlaying?, Never>(nil)
-
-    func fetchNowPlaying() async -> NowPlaying? { nil }
-
-    func observeNowPlaying() -> AsyncStream<NowPlaying?> {
-        AsyncStream { continuation in
-            let cancellable = subject.sink(
-                receiveCompletion: { _ in continuation.finish() },
-                receiveValue: { continuation.yield($0) }
-            )
-            continuation.onTermination = { _ in cancellable.cancel() }
-        }
-    }
-
-    func elapsedTime(for np: NowPlaying) -> TimeInterval? { np.rawElapsed }
-}
-
 /// Metadata stub whose `isAIMetadataCached` answer is configurable so the
 /// processing-indicator branch in `resolveTrack` can be exercised both ways.
 private struct ConfigurableMetadataUseCase: MetadataUseCase, Sendable {
@@ -57,7 +39,7 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 private let aiEndpoint = AIEndpoint(endpoint: "https://api.example.com", model: "gpt-4", apiKey: "sk-test")
 
 private func makeInteractor(
-    playback: StubPlaybackUseCase,
+    playback: PullRecordingPlaybackUseCase,
     aiConfigured: Bool,
     aiCached: Bool
 ) -> TrackInteractorImpl {
@@ -75,8 +57,8 @@ private func makeInteractor(
     }
 }
 
-private func sendTrack(_ playback: StubPlaybackUseCase) {
-    playback.subject.send(
+private func sendTrack(_ playback: PullRecordingPlaybackUseCase) {
+    playback.send(
         NowPlaying(
             title: "Song", artist: "Artist", artworkData: nil,
             duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
@@ -89,7 +71,7 @@ struct TrackInteractorAIProcessingTests {
 
     @Test("emits aiResolving update when AI is configured and the LLM cache misses")
     func emitsWhenConfiguredAndMissed() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let interactor = makeInteractor(playback: playback, aiConfigured: true, aiCached: false)
 
         let collector = Collector<TrackUpdate>()
@@ -106,7 +88,7 @@ struct TrackInteractorAIProcessingTests {
 
     @Test("does not emit aiResolving update when the LLM cache hits")
     func noEmitWhenCached() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let interactor = makeInteractor(playback: playback, aiConfigured: true, aiCached: true)
 
         let collector = Collector<TrackUpdate>()
@@ -121,7 +103,7 @@ struct TrackInteractorAIProcessingTests {
 
     @Test("does not emit aiResolving update when no AI endpoint is configured")
     func noEmitWhenAIAbsent() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let interactor = makeInteractor(playback: playback, aiConfigured: false, aiCached: false)
 
         let collector = Collector<TrackUpdate>()

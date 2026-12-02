@@ -8,24 +8,6 @@ import Testing
 
 // MARK: - Stubs
 
-private final class StubPlaybackUseCase: PlaybackUseCase, @unchecked Sendable {
-    let subject = CurrentValueSubject<NowPlaying?, Never>(nil)
-
-    func fetchNowPlaying() async -> NowPlaying? { nil }
-
-    func observeNowPlaying() -> AsyncStream<NowPlaying?> {
-        AsyncStream { continuation in
-            let cancellable = subject.sink(
-                receiveCompletion: { _ in continuation.finish() },
-                receiveValue: { continuation.yield($0) }
-            )
-            continuation.onTermination = { _ in cancellable.cancel() }
-        }
-    }
-
-    func elapsedTime(for np: NowPlaying) -> TimeInterval? { np.rawElapsed }
-}
-
 private struct InstantMetadataUseCase: MetadataUseCase, Sendable {
     func resolve(track: Track) async -> Track? { nil }
     func resolveCandidates(track: Track) async -> [Track] { [] }
@@ -52,7 +34,7 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 private func makeInteractor(config: any ConfigUseCase = StubConfigUseCase(style: AppStyle())) -> TrackInteractorImpl {
     withDependencies {
         $0.continuousClock = ImmediateClock()
-        $0.playbackUseCase = StubPlaybackUseCase()
+        $0.playbackUseCase = PullRecordingPlaybackUseCase()
         $0.metadataUseCase = InstantMetadataUseCase()
         $0.lyricsUseCase = StubLyricsUseCase()
         $0.configUseCase = config

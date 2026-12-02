@@ -9,24 +9,6 @@ import Testing
 
 // MARK: - Stubs
 
-private final class StubPlaybackUseCase: PlaybackUseCase, @unchecked Sendable {
-    let subject = CurrentValueSubject<NowPlaying?, Never>(nil)
-
-    func fetchNowPlaying() async -> NowPlaying? { nil }
-
-    func observeNowPlaying() -> AsyncStream<NowPlaying?> {
-        AsyncStream { continuation in
-            let cancellable = subject.sink(
-                receiveCompletion: { _ in continuation.finish() },
-                receiveValue: { continuation.yield($0) }
-            )
-            continuation.onTermination = { _ in cancellable.cancel() }
-        }
-    }
-
-    func elapsedTime(for np: NowPlaying) -> TimeInterval? { np.rawElapsed }
-}
-
 /// Metadata stub that parks inside the awaited call the first time it is
 /// invoked, so the test can cancel the resolve task while it is provably
 /// suspended there — exercising the `Task.isCancelled` guard that follows
@@ -91,7 +73,7 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 private let aiEndpoint = AIEndpoint(endpoint: "https://api.example.com", model: "gpt-4", apiKey: "sk-test")
 
 private func makeInteractor(
-    playback: StubPlaybackUseCase,
+    playback: PullRecordingPlaybackUseCase,
     metadata: any MetadataUseCase,
     lyrics: any LyricsUseCase,
     aiConfigured: Bool = false
@@ -109,8 +91,8 @@ private func makeInteractor(
     }
 }
 
-private func send(_ playback: StubPlaybackUseCase, title: String) {
-    playback.subject.send(
+private func send(_ playback: PullRecordingPlaybackUseCase, title: String) {
+    playback.send(
         NowPlaying(
             title: title, artist: "Artist", artworkData: nil,
             duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
@@ -118,9 +100,12 @@ private func send(_ playback: StubPlaybackUseCase, title: String) {
 
 // MARK: - Tests
 
-/// Each `await` in `resolveTrack` is followed by a `Task.isCancelled` guard
-/// that finishes the inner stream quietly instead of emitting a stale update.
-/// Cancelling mid-await is what `switchToLatest` does when the next track
+/// Each `await` in `resolveTrack` that comes back normally after a cancel — the
+/// debounce's sleep, the metadata and lyrics calls — is followed by a
+/// `Task.isCancelled` guard that finishes the inner stream quietly instead of
+/// emitting a stale update. A cancelled `send` throws instead (`TaskPublisher`,
+/// #392), so it unwinds the resolve at once and needs no guard; `TaskPublisherTests`
+/// covers that throw. Cancelling mid-await is what `switchToLatest` does when the next track
 /// arrives — so every test sends track A, proves the resolve is parked inside
 /// the target await, then sends track B and asserts the pipeline still
 /// delivers B's final update.
@@ -129,7 +114,7 @@ struct TrackInteractorCancelGuardTests {
 
     @Test("cancel inside the AI-cache check finishes the stale resolve")
     func cancelInsideCacheCheck() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let metadata = ParkingMetadataUseCase()
         // Track B's resolve re-enters the same stubs — only the cache check
         // may park, or B would stall behind a cancellation that never comes.
@@ -161,7 +146,7 @@ struct TrackInteractorCancelGuardTests {
 
     @Test("cancel inside candidate resolution finishes the stale resolve")
     func cancelInsideResolveCandidates() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let metadata = ParkingMetadataUseCase()
         metadata.parkCacheCheck = false
         let lyrics = ParkingLyricsUseCase()
@@ -190,7 +175,7 @@ struct TrackInteractorCancelGuardTests {
 
     @Test("cancel inside the lyrics fetch finishes the stale resolve")
     func cancelInsideFetchLyrics() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let metadata = ParkingMetadataUseCase()
         metadata.parkCacheCheck = false
         metadata.parkCandidates = false

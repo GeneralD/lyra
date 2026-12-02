@@ -253,17 +253,20 @@ Shared conventions:
   (a `Task` spawned from a Combine subscription) is advanced only after it
   has registered: wrap the clock in `RecordingClock` (`Tests/TestSupport`,
   #387), trigger through `waitForSleep(of:after:)`, and advance
-  `clock.base` by `elapsing(_:)`. If that task sends its result on a
-  `PassthroughSubject` and is started when that `PassthroughSubject` is
-  subscribed to, also wait until the subject has finished taking in the
-  trigger before advancing (`send(_:arming:via:on:)` in
-  `Tests/TrackInteractorTests/TimerFixtures.swift`): the downstream request
-  for output reaches the `PassthroughSubject` one step after the task
-  starts, and anything sent before that request is dropped. A stub source
+  `clock.base` by `elapsing(_:)`. Build a publisher that such a task feeds
+  on `TaskPublisher` (`Sources/TrackInteractor/TaskPublisher.swift`, #392),
+  not on a `PassthroughSubject`: the subscriber's request for output arrives
+  one step after the task starts, a subject drops anything sent before it,
+  and a test clock lets the task run out within that step. Then the test
+  waits for the sleep alone (`send(_:arming:via:on:)` in
+  `Tests/TrackInteractorTests/TimerFixtures.swift`). A stub source
   that replays a `CurrentValueSubject` orders the consumer's subscription
   against `send` under one lock (`PullRecordingPlaybackUseCase`): a `send`
   racing the replay can otherwise be delivered ahead of the stale replayed
-  value. `TestClock.advance` yields a fixed number
+  value. Its default start, `nil`, arms the clear's grace, which an
+  `ImmediateClock` runs out at once: a suite on one that reads its first
+  updates in order starts the stub on its first track (`init(current:)`).
+  `TestClock.advance` yields a fixed number
   of times before moving `now`, so a `Task.yield()` before it is a guess and
   a late sleep counts from the new `now` until `.timeLimit`. Read an absence
   off the recorded outcome (`waitForNoPendingSleeps(of:)`, then
