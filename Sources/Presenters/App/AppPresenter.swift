@@ -181,6 +181,12 @@ public final class AppPresenter: ObservableObject {
     /// reading the state the previous one applied. A task that `stop()`
     /// cancelled leaves everything — including `resolveTask`, which may by then
     /// belong to a later `start()` — untouched, even once its snapshot arrives.
+    ///
+    /// An answer is applied even when a signal arrived while it waited, though
+    /// it was measured against the configuration and screens read before that
+    /// signal: the resolution queued behind it replaces it right after. Dropping
+    /// it instead could apply nothing at all while snapshots take longer than
+    /// the poll interval — the load #376 is about.
     private func resolvePending() async {
         while !Task.isCancelled, let trigger = pendingTrigger {
             pendingTrigger = nil
