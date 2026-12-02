@@ -69,6 +69,12 @@ jobs:
 
       - name: Run tests with coverage
         id: run_tests
+        # No `Task.megaYield` hops (#396): `ImmediateClock.sleep` returns without
+        # suspending and `TestClock.advance` moves `now` at once. A test whose order
+        # leans on those `.background` round trips then fails on every run, instead
+        # of only when the runner is too busy to serve them (#386).
+        env:
+          TASK_MEGA_YIELD_COUNT: "0"
         run: |
           BIN=$(swift build --show-bin-path)
           PROFDATA="$BIN/codecov/default.profdata"

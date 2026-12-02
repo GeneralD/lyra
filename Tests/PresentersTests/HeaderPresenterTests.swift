@@ -193,7 +193,7 @@ struct HeaderPresenterTests {
             // stop on the clear path its completion would flip the phase back
             // to `.revealed` and write the decoded text over the cleared
             // field (#361 review).
-            let clock = TestClock<Duration>()
+            let clock = RecordingClock(TestClock())
 
             await withDependencies {
                 $0.trackInteractor = StubTrackInteractor(
@@ -209,13 +209,17 @@ struct HeaderPresenterTests {
                 subject.send(TrackUpdate(title: "Song", artist: "Artist"))
                 await settle(presenter.$titlePhase) { $0 == .revealing }
                 await settle(presenter.$artistPhase) { $0 == .revealing }
+                // Both decodes are in their first frame's sleep.
+                #expect(await clock.waitForSleeps(of: .milliseconds(30), count: 2))
 
                 subject.send(TrackUpdate())
                 await settle(presenter.$titlePhase) { $0 == .idle }
 
-                // Advance well past the decode duration: a cancelled effect
-                // neither completes (`.revealed` flip) nor writes onUpdate.
-                await clock.advance(by: .seconds(30))
+                // The clear path stopped both effects: their sleeps end
+                // cancelled, so neither completes (`.revealed` flip) nor writes
+                // onUpdate, however far the clock moves (#386).
+                #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(30)))
+                #expect(clock.cancelledCount(of: .milliseconds(30)) == 2)
 
                 #expect(presenter.titlePhase == .idle, "a stopped decode must not flip the phase back")
                 #expect(presenter.artistPhase == .idle)

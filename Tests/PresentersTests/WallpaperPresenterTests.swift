@@ -710,17 +710,20 @@ struct WallpaperPresenterTests {
         func fastLoadKeepsIndicatorHidden() async {
             let item = ResolvedWallpaperItem(url: URL(fileURLWithPath: "/tmp/fast.mp4"))
             let interactor = LiveStubWallpaperInteractor(mode: .cycle)
-            let testClock = TestClock()
+            let clock = RecordingClock(TestClock())
+            let delay = WallpaperPresenter.loadingIndicatorDelay
 
             await withDependencies {
                 $0.wallpaperInteractor = interactor
-                $0.continuousClock = testClock
+                $0.continuousClock = clock
             } operation: {
                 let presenter = WallpaperPresenter()
                 defer { presenter.stop() }
                 presenter.start()
                 #expect(presenter.isLoading)
                 #expect(!presenter.showLoadingIndicator)
+                // The debounce timer is armed: its sleep is on record.
+                #expect(await clock.waitForSleeps(of: delay, count: 1))
 
                 // Resolve before the 300ms threshold elapses.
                 interactor.emit(item)
@@ -728,10 +731,11 @@ struct WallpaperPresenterTests {
                 await settle(presenter.$isLoading) { !$0 }
                 #expect(!presenter.showLoadingIndicator)
 
-                // Advancing past the threshold must not now flip the indicator —
-                // the debounce task should have been cancelled when isLoading went false.
-                await testClock.advance(by: WallpaperPresenter.loadingIndicatorDelay + .milliseconds(100))
-                await Task.yield()
+                // The debounce task was cancelled when isLoading went false: its
+                // sleep ends cancelled instead of running out later and flipping
+                // the indicator (#386).
+                #expect(await clock.waitForNoPendingSleeps(of: delay))
+                #expect(clock.cancelledCount(of: delay) == 1)
                 #expect(!presenter.showLoadingIndicator)
             }
         }
@@ -740,11 +744,12 @@ struct WallpaperPresenterTests {
         @Test("indicator becomes visible after the debounce threshold while still loading")
         func slowLoadRevealsIndicator() async {
             let interactor = LiveStubWallpaperInteractor(mode: .cycle)
-            let testClock = TestClock()
+            let clock = RecordingClock(TestClock())
+            let delay = WallpaperPresenter.loadingIndicatorDelay
 
             await withDependencies {
                 $0.wallpaperInteractor = interactor
-                $0.continuousClock = testClock
+                $0.continuousClock = clock
             } operation: {
                 let presenter = WallpaperPresenter()
                 defer { presenter.stop() }
@@ -752,11 +757,11 @@ struct WallpaperPresenterTests {
                 #expect(presenter.isLoading)
                 #expect(!presenter.showLoadingIndicator)
 
-                // Yield so the indicator task reaches its `clock.sleep(...)` suspension
-                // point before TestClock is advanced — otherwise advance happens first
-                // and the sleep becomes a no-op resume the moment it starts.
-                await Task.yield()
-                await testClock.advance(by: WallpaperPresenter.loadingIndicatorDelay)
+                // Advance only once the indicator task's sleep is on record: a
+                // sleep that registers after the advance counts from the new
+                // `now`, and no later advance wakes it (#386).
+                #expect(await clock.waitForSleeps(of: delay, count: 1))
+                await clock.base.advance(by: clock.elapsing(delay))
                 await settle(presenter.$showLoadingIndicator) { $0 }
                 #expect(presenter.showLoadingIndicator)
                 #expect(presenter.isLoading)
@@ -774,23 +779,26 @@ struct WallpaperPresenterTests {
         @Test("stop cancels the debounce task before the threshold")
         func stopCancelsDebounceTask() async {
             let interactor = LiveStubWallpaperInteractor(mode: .cycle)
-            let testClock = TestClock()
+            let clock = RecordingClock(TestClock())
+            let delay = WallpaperPresenter.loadingIndicatorDelay
 
             await withDependencies {
                 $0.wallpaperInteractor = interactor
-                $0.continuousClock = testClock
+                $0.continuousClock = clock
             } operation: {
                 let presenter = WallpaperPresenter()
                 presenter.start()
                 #expect(presenter.isLoading)
+                #expect(await clock.waitForSleeps(of: delay, count: 1))
 
                 presenter.stop()
                 #expect(!presenter.isLoading)
                 #expect(!presenter.showLoadingIndicator)
 
-                // Advancing past the threshold after stop must not flip the indicator.
-                await testClock.advance(by: WallpaperPresenter.loadingIndicatorDelay + .milliseconds(100))
-                await Task.yield()
+                // stop() cancelled the debounce task: its sleep ends cancelled
+                // instead of running out later and flipping the indicator (#386).
+                #expect(await clock.waitForNoPendingSleeps(of: delay))
+                #expect(clock.cancelledCount(of: delay) == 1)
                 #expect(!presenter.showLoadingIndicator)
             }
         }
@@ -798,20 +806,29 @@ struct WallpaperPresenterTests {
         @MainActor
         @Test("empty stream resets the indicator without revealing it")
         func emptyStreamDoesNotReveal() async {
-            let testClock = TestClock()
+            // A stream the test ends, so the debounce timer is on record before
+            // the empty resolve drops it.
+            let interactor = LiveStubWallpaperInteractor(mode: .cycle)
+            let clock = RecordingClock(TestClock())
+            let delay = WallpaperPresenter.loadingIndicatorDelay
 
             await withDependencies {
-                $0.wallpaperInteractor = StubWallpaperInteractor()
-                $0.continuousClock = testClock
+                $0.wallpaperInteractor = interactor
+                $0.continuousClock = clock
             } operation: {
                 let presenter = WallpaperPresenter()
                 defer { presenter.stop() }
                 presenter.start()
+                #expect(await clock.waitForSleeps(of: delay, count: 1))
+
+                interactor.finish()
                 await settle(presenter.$isLoading) { !$0 }
                 #expect(!presenter.showLoadingIndicator)
 
-                await testClock.advance(by: WallpaperPresenter.loadingIndicatorDelay + .milliseconds(100))
-                await Task.yield()
+                // The empty resolve cancelled the debounce task: its sleep ends
+                // cancelled instead of running out and revealing the indicator.
+                #expect(await clock.waitForNoPendingSleeps(of: delay))
+                #expect(clock.cancelledCount(of: delay) == 1)
                 #expect(!presenter.showLoadingIndicator)
             }
         }

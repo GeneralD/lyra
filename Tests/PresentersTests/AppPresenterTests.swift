@@ -166,10 +166,10 @@ struct AppPresenterTests {
         let updated = ScreenLayout(windowFrame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
 
         let interactor = MutableInteractor(layout: initial, selector: .vacant, debounce: 1)
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
         let presenter = withDependencies {
             $0.screenInteractor = interactor
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
         } operation: {
             AppPresenter()
         }
@@ -179,10 +179,9 @@ struct AppPresenterTests {
 
         interactor.layoutToReturn = updated
 
-        // Let the polling task reach `clock.sleep` before advancing.
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
+        // Advance only once the polling task's sleep is on record (#386).
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        await clock.base.advance(by: clock.elapsing(.seconds(1)))
 
         await settle(presenter.$layout) { $0.windowFrame == updated.windowFrame }
 
@@ -396,12 +395,12 @@ struct AppPresenterTests {
         // Starts in .main (no polling). A config reload switches to .vacant.
         let screen = MutableInteractor(layout: initial, selector: .main, debounce: 1)
         let config = FakeConfigInteractor()
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
 
         let presenter = withDependencies {
             $0.screenInteractor = screen
             $0.configInteractor = config
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
         } operation: {
             AppPresenter()
         }
@@ -418,9 +417,8 @@ struct AppPresenterTests {
 
         // Polling is now armed: a later layout change is picked up on the next tick.
         screen.layoutToReturn = polled
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        await clock.base.advance(by: clock.elapsing(.seconds(1)))
         await settle(presenter.$layout) { $0.windowFrame == polled.windowFrame }
 
         #expect(presenter.layout.windowFrame == polled.windowFrame)
@@ -465,25 +463,22 @@ struct AppPresenterTests {
         let interactor = MutableInteractor(layout: layout, selector: .main, debounce: 1)
         interactor.occlusionPauseEnabled = true
         interactor.isOccludedToReturn = true
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
 
         let presenter = withDependencies {
             $0.screenInteractor = interactor
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
         } operation: {
             AppPresenter()
         }
 
         presenter.start()
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
+        // The verdict at start pauses (#355); the poll tick below has to resume.
         await settle(presenter.$isRenderingPaused) { $0 }
 
         interactor.isOccludedToReturn = false
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        await clock.base.advance(by: clock.elapsing(.seconds(1)))
         await settle(presenter.$isRenderingPaused) { !$0 }
 
         #expect(!presenter.isRenderingPaused)
@@ -590,33 +585,34 @@ struct AppPresenterTests {
         let interactor = MutableInteractor(layout: layout, selector: .main, debounce: 1)
         interactor.occlusionPauseEnabled = true
         interactor.isOccludedToReturn = true
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
 
         let presenter = withDependencies {
             $0.screenInteractor = interactor
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
         } operation: {
             AppPresenter()
         }
 
         presenter.start()
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
         await settle(presenter.$isRenderingPaused) { $0 }
+        // The poll task is in its sleep: the timer `stop()` has to drop.
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
 
         presenter.stop()
         #expect(!presenter.isRenderingPaused)
 
         // Wait for the actual teardown of the merge pipeline (mirrors
-        // `stopUnsubscribesScreenChanges` above), then prove no further
-        // `resolveState` call is processed afterward, tick or not.
+        // `stopUnsubscribesScreenChanges` above): a tick sent after it reaches
+        // no `resolveState` call.
         await interactor.screenChangesCancellations.waitForCount(1)
         let callsAfterStop = interactor.resolveStateCalls.count
 
-        await testClock.advance(by: .seconds(1))
-        await Task.yield()
-        await Task.yield()
+        // And no tick is sent: the poll task's sleep ends cancelled instead of
+        // staying pending until the clock moves (#386).
+        #expect(await clock.waitForNoPendingSleeps(of: .seconds(1)))
+        #expect(clock.cancelledCount(of: .seconds(1)) == 1)
+        #expect(clock.elapsedCount(of: .seconds(1)) == 0)
 
         #expect(interactor.resolveStateCalls.count == callsAfterStop)
     }
@@ -628,22 +624,24 @@ struct AppPresenterTests {
         let updated = ScreenLayout(windowFrame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
         let interactor = MutableInteractor(layout: initial, selector: .main, debounce: 1)
         interactor.occlusionPauseEnabled = true
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
 
         let presenter = withDependencies {
             $0.screenInteractor = interactor
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
         } operation: {
             AppPresenter()
         }
 
         presenter.start()
         #expect(presenter.layout.windowFrame == initial.windowFrame)
+        // The verdict at start (#355) resolves first. Changing the layout only
+        // after it means a poll tick is the one thing that can pick it up.
+        await interactor.resolveStateCalls.waitForCount(1)
 
         interactor.layoutToReturn = updated
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        await clock.base.advance(by: clock.elapsing(.seconds(1)))
 
         await settle(presenter.$layout) { $0.windowFrame == updated.windowFrame }
 
@@ -656,11 +654,11 @@ struct AppPresenterTests {
     func onWindowFrameChangeSkipsUnchangedTick() async {
         let layout = ScreenLayout(windowFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
         let interactor = MutableInteractor(layout: layout, selector: .vacant, debounce: 1)
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
 
         let presenter = withDependencies {
             $0.screenInteractor = interactor
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
         } operation: {
             AppPresenter()
         }
@@ -679,9 +677,8 @@ struct AppPresenterTests {
         // its (synchronous) handling takes to reach the layout assignment —
         // by the time the call is recorded, that handling has already run to
         // completion within the same sink invocation.
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        await clock.base.advance(by: clock.elapsing(.seconds(1)))
         await interactor.resolveStateCalls.waitForCount(1)
 
         #expect(counter.count == 0)
@@ -702,11 +699,11 @@ struct AppPresenterTests {
         let interactor = MutableInteractor(layout: layout, selector: .vacant, debounce: 1)
         interactor.occlusionPauseEnabled = true
         interactor.isOccludedToReturn = true
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
 
         let presenter = withDependencies {
             $0.screenInteractor = interactor
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
         } operation: {
             AppPresenter()
         }
@@ -716,19 +713,16 @@ struct AppPresenterTests {
         presenter.start()
         presenter.onRenderingPausedChange { paused in pausedValues.append(paused) }
 
-        // First tick: false → true, one notification.
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
+        // The verdict at start (#355): false → true, one notification.
         await pausedValues.waitForCount(1)
 
-        // Second tick with the same occlusion verdict must not notify again.
-        // Wait for its own `resolveState` call (recorded synchronously before
-        // the sink's isRenderingPaused assignment) so the mutation below can't
-        // race ahead of this tick reading the verdict it's meant to repeat.
-        await Task.yield()
-        await Task.yield()
-        await testClock.advance(by: .seconds(1))
+        // A poll tick with the same occlusion verdict must not notify again.
+        // Wait for its own `resolveState` call — the second, after the start
+        // verdict's — recorded synchronously before the sink's
+        // isRenderingPaused assignment, so the mutation below can't race ahead
+        // of this tick reading the verdict it's meant to repeat.
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        await clock.base.advance(by: clock.elapsing(.seconds(1)))
         await interactor.resolveStateCalls.waitForCount(2)
 
         #expect(pausedValues.count == 1)
