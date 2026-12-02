@@ -80,7 +80,13 @@ import os
 /// lets it through at once. No count per length finds such a sleep, so "no timer ran out"
 /// is read off `elapsedSleeps`, which lists every sleep that ran out under whatever length
 /// it was recorded with. (A wait for a sleep is not exposed to this: the test is suspended
-/// in it, so nothing moves the clock while the sleep registers.)
+/// in it, so nothing moves the clock while the sleep registers. The exception is a subject
+/// that re-arms as soon as a sleep runs out, such as `BenchmarkHandlerImpl`'s live updater:
+/// its next sleep can register while the advance that woke it is still finishing, and an
+/// advance that moves `now` between the subject's read of `now` and the record's leaves a
+/// length short by that move, which a wait for the exact length never counts. The window is
+/// a few instructions wide, and `liveEveryQuarterSecond` passed 300 repetitions across both
+/// yield counts (#400), but a hang at the wait for such a sleep starts here.)
 ///
 /// A request from a task that was cancelled first is not recorded: the base clock throws
 /// `CancellationError` for it without suspending, so it is never a sleep a test could
