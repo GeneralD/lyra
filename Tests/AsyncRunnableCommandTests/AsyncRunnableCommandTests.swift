@@ -31,16 +31,14 @@ struct AsyncRunnableCommandTests {
         @Test("sync run() calls async run() and completes")
         func syncsToAsync() async throws {
             Witnesses.current = Witness()
-            var command = SucceedingCommand()
-            try runSync(&command)
+            try await runSync(SucceedingCommand())
             #expect(await Witnesses.current.called)
         }
 
         @Test("returns value computed in async context")
         func asyncResult() async throws {
             Witnesses.current = Witness()
-            var command = ValueCommand()
-            try runSync(&command)
+            try await runSync(ValueCommand())
             #expect(await Witnesses.current.value == 42)
         }
     }
@@ -50,18 +48,16 @@ struct AsyncRunnableCommandTests {
     @Suite("propagates errors from async run")
     struct ErrorPropagation {
         @Test("throws ExitCode from async run")
-        func exitCode() {
-            var command = FailingCommand()
-            #expect(throws: ExitCode.failure) {
-                try runSync(&command)
+        func exitCode() async {
+            await #expect(throws: ExitCode.failure) {
+                try await runSync(FailingCommand())
             }
         }
 
         @Test("throws custom error from async run")
-        func customError() {
-            var command = CustomErrorCommand()
-            #expect(throws: CustomErrorCommand.SomeError.self) {
-                try runSync(&command)
+        func customError() async {
+            await #expect(throws: CustomErrorCommand.SomeError.self) {
+                try await runSync(CustomErrorCommand())
             }
         }
     }
@@ -73,16 +69,14 @@ struct AsyncRunnableCommandTests {
         @Test("awaits a suspension resumed from outside the pool without blocking it")
         func foreignThreadResume() async throws {
             Witnesses.current = Witness()
-            var command = SuspendingCommand()
-            try runSync(&command)
+            try await runSync(SuspendingCommand())
             #expect(await Witnesses.current.called)
         }
 
         @Test("concurrent tasks within async run complete correctly")
         func concurrentTasks() async throws {
             Witnesses.current = Witness()
-            var command = ConcurrentCommand()
-            try runSync(&command)
+            try await runSync(ConcurrentCommand())
             #expect(await Witnesses.current.value == 10)
         }
     }
@@ -94,8 +88,7 @@ struct AsyncRunnableCommandTests {
         @Test("async run executes off the main dispatch queue")
         func runsOffMain() async throws {
             Witnesses.current = Witness()
-            var command = ThreadCheckCommand()
-            try runSync(&command)
+            try await runSync(ThreadCheckCommand())
             #expect(await Witnesses.current.threadLabel != "com.apple.main-thread")
         }
     }
@@ -103,9 +96,21 @@ struct AsyncRunnableCommandTests {
 
 // MARK: - Helpers
 
-/// Explicitly call the sync `run() throws` (the bridging default implementation).
-private func runSync<C: AsyncRunnableCommand>(_ command: inout C) throws {
-    try command.run() as Void
+/// Calls the sync `run() throws` — the bridge under test — on a thread of its own, and
+/// suspends the test until it returns. The bridge blocks its caller in `semaphore.wait()`
+/// while its own `Task { }` runs on the cooperative pool. A test body runs on that pool too,
+/// so calling the bridge inline held one of its `processorCount` threads for as long as the
+/// bridge waited — on a 3-core runner, one of the three (#400). The shipped caller is the
+/// main thread, which is not a pool thread either.
+private func runSync<C: AsyncRunnableCommand>(_ command: C) async throws {
+    nonisolated(unsafe) var command = command
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let thread = Thread {
+            continuation.resume(with: Result { try command.run() as Void })
+        }
+        thread.name = "AsyncRunnableCommandTests.bridge"
+        thread.start()
+    }
 }
 
 // MARK: - Test Commands

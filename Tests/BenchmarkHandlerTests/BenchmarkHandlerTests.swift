@@ -147,65 +147,154 @@ struct MeasureTests {
 
 // MARK: - run() stream tests
 
+/// A handler whose every sleep — the scenario's and the live updater's 250 ms — waits for the
+/// test to move `clock`. On `ImmediateClock` neither suspends once CI sets
+/// `TASK_MEGA_YIELD_COUNT=0`, so the updater spun on a cooperative thread until something
+/// cancelled it, and the reader of its unbounded stream spun behind it. On a 3-core runner
+/// nothing was left to cancel them, and every other test waited out its time limit (#400).
+private func clockedHandler(_ clock: RecordingClock<TestClock<Duration>>, gateway: MockGateway) -> BenchmarkHandlerImpl {
+    withDependencies {
+        $0.continuousClock = clock
+        $0.processGateway = gateway
+    } operation: {
+        parkedSpikeHandler()
+    }
+}
+
+/// Reads `stream` to its end into `updates`, so the test can move the clock while updates
+/// arrive and wait for the ones each move produces.
+private func drain(_ stream: AsyncStream<BenchmarkUpdate>, into updates: Collector<BenchmarkUpdate>) async {
+    for await update in stream { updates.append(update) }
+}
+
+extension BenchmarkUpdate {
+    fileprivate var liveEntry: BenchmarkEntry? {
+        guard case .live(let entry) = self else { return nil }
+        return entry
+    }
+
+    fileprivate var completedEntry: BenchmarkEntry? {
+        guard case .completed(let entry) = self else { return nil }
+        return entry
+    }
+}
+
+private func liveCount(_ updates: [BenchmarkUpdate]) -> Int {
+    updates.compactMap(\.liveEntry).count
+}
+
+private let zeroSnapshot = ResourceSnapshot(cpuUser: 0, cpuSystem: 0, peakRSS: 0, currentRSS: 0)
+
 @Suite("BenchmarkHandlerImpl run()", .timeLimit(.minutes(1)))
 struct RunTests {
-    @Test("emits header first")
+    @Test("emits header first, and ending the stream cancels the scenario in flight")
     func headerFirst() async {
-        let snap = ResourceSnapshot(cpuUser: 0, cpuSystem: 0, peakRSS: 0, currentRSS: 0)
-        let gateway = MockGateway(snapshots: [snap])
-        var first: BenchmarkUpdate?
+        let clock = RecordingClock(TestClock())
+        let handler = clockedHandler(clock, gateway: MockGateway(snapshots: [zeroSnapshot]))
 
-        await withDependencies {
-            $0.continuousClock = ImmediateClock()
-            $0.processGateway = gateway
-        } operation: {
-            for await update in BenchmarkHandlerImpl().run(scenarios: [.idle], duration: 1) {
-                first = update
-                break
-            }
-        }
+        let first: BenchmarkUpdate?
+        do {
+            let stream = handler.run(scenarios: [.idle], duration: 1)
+            // The scenario is already on the clock, and the header still comes first.
+            #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+            first = await stream.first { _ in true }
+        }  // Releasing the stream runs its onTermination, which cancels the run's task.
 
-        guard case .header = first else {
+        guard case .header? = first else {
             Issue.record("Expected .header as first update")
             return
         }
+        #expect(await clock.waitForNoPendingSleeps(of: .seconds(1)))
+        #expect(clock.cancelledCount(of: .seconds(1)) == 1)
+        #expect(clock.elapsedCount(of: .seconds(1)) == 0)
     }
 
     @Test("emits completed for each scenario")
     func completedPerScenario() async {
-        let snap = ResourceSnapshot(cpuUser: 0, cpuSystem: 0, peakRSS: 0, currentRSS: 0)
-        let gateway = MockGateway(snapshots: [snap])
-        var completedCount = 0
+        let clock = RecordingClock(TestClock())
+        let updates = Collector<BenchmarkUpdate>()
+        let handler = clockedHandler(clock, gateway: MockGateway(snapshots: [zeroSnapshot]))
 
-        await withDependencies {
-            $0.continuousClock = ImmediateClock()
-            $0.processGateway = gateway
-        } operation: {
-            for await case .completed in parkedSpikeHandler().run(scenarios: [.idle, .cpuSpike], duration: 1) {
-                completedCount += 1
-            }
+        async let drained: Void = drain(handler.run(scenarios: [.idle, .cpuSpike], duration: 1), into: updates)
+        // One 1 s sleep per scenario: wait for the n-th to register, then move past it.
+        for scenario in 1...2 {
+            #expect(await clock.waitForSleeps(of: .seconds(1), count: scenario))
+            await clock.base.advance(by: clock.elapsing(.seconds(1)))
         }
+        await drained
 
-        #expect(completedCount == 2)
+        #expect(updates.values.compactMap(\.completedEntry).map(\.scenario) == [.idle, .cpuSpike])
     }
 
     @Test("completed entry has correct CPU delta from sampler")
     func completedCpuDelta() async throws {
-        let gateway = MockGateway(snapshots: [baseline, afterIdle, afterIdle])
-        var completed: BenchmarkEntry?
+        let clock = RecordingClock(TestClock())
+        let updates = Collector<BenchmarkUpdate>()
+        // The gateway repeats its last snapshot, so `.completed` reads `afterIdle` however
+        // many `.live` updates the advance lets through.
+        let handler = clockedHandler(clock, gateway: MockGateway(snapshots: [baseline, afterIdle]))
 
-        await withDependencies {
-            $0.continuousClock = ImmediateClock()
-            $0.processGateway = gateway
-        } operation: {
-            for await case .completed(let entry) in BenchmarkHandlerImpl().run(scenarios: [.idle], duration: 1) {
-                completed = entry
-            }
-        }
+        async let drained: Void = drain(handler.run(scenarios: [.idle], duration: 1), into: updates)
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        await clock.base.advance(by: clock.elapsing(.seconds(1)))
+        await drained
 
-        let entry = try #require(completed)
+        let entry = try #require(updates.values.compactMap(\.completedEntry).first)
         #expect(entry.scenario == .idle)
         #expect(entry.cpuUserSeconds == afterIdle.cpuUser - baseline.cpuUser)
+    }
+
+    @Test("each 250 ms the clock moves yields one .live; the scenario ending yields .completed and no more")
+    func liveEveryQuarterSecond() async throws {
+        let tick = Duration.milliseconds(250)
+        // The gateway is read for the baseline, once per `.live`, and once for `.completed`.
+        let liveSnapshots = (1...3).map {
+            ResourceSnapshot(cpuUser: 1.0 + Double($0), cpuSystem: 0.5, peakRSS: 1000, currentRSS: 800 + Int64($0))
+        }
+        let gateway = MockGateway(snapshots: [baseline] + liveSnapshots + [afterIdle])
+        let clock = RecordingClock(TestClock())
+        let start = clock.now
+        let updates = Collector<BenchmarkUpdate>()
+        let handler = clockedHandler(clock, gateway: gateway)
+
+        async let drained: Void = drain(handler.run(scenarios: [.idle], duration: 0.9), into: updates)
+
+        // Both the scenario's 900 ms and the updater's first 250 ms are on the clock before it
+        // first moves, so their deadlines are start + 900 ms and start + 250 ms.
+        #expect(await clock.waitForSleeps(of: .seconds(0.9), count: 1))
+        for step in 1...3 {
+            #expect(await clock.waitForSleeps(of: tick, count: step))
+            await clock.base.advance(by: clock.elapsing(tick))
+            await updates.settle { liveCount($0) >= step }
+            // Nothing else falls due before the next move, so the count is final here.
+            #expect(liveCount(updates.values) == step)
+        }
+
+        // Each updater sleep is due 250 ms after the previous one woke. `advance` moves `now`
+        // to each deadline it passes before reaching its target, so a wake lands anywhere from
+        // that deadline to the target: the third sleep is due by start + 752 ms, and the fourth
+        // no earlier than start + 1 s. Moving to start + 901 ms ends the scenario between the
+        // two and leaves the fourth pending.
+        #expect(await clock.waitForSleeps(of: tick, count: 4))
+        await clock.base.advance(to: start.advanced(by: clock.elapsing(.seconds(0.9))))
+        await drained
+
+        let received = updates.values
+        guard case .header? = received.first else {
+            Issue.record("Expected .header as first update")
+            return
+        }
+        let lives = received.compactMap(\.liveEntry)
+        #expect(lives.map(\.durationSeconds) == [0.25, 0.5, 0.75])
+        #expect(lives.map(\.cpuUserSeconds) == [1, 2, 3])
+        // `.completed` is last: no `.live` follows the end of the scenario.
+        let completed = try #require(received.last?.completedEntry)
+        #expect(completed.scenario == .idle)
+        #expect(completed.cpuUserSeconds == afterIdle.cpuUser - baseline.cpuUser)
+        #expect(received.count == 5)
+        // Three updater sleeps ran out; the fourth ended because the scenario did.
+        #expect(clock.elapsedCount(of: tick) == 3)
+        #expect(clock.cancelledCount(of: tick) == 1)
     }
 }
 

@@ -308,6 +308,20 @@ Shared conventions:
   `FakeProcessGateway.hang` parks on `suspendUntilCancelled()`, and tests
   fill `.cpuSpike`'s seam (`BenchmarkHandlerImpl(spikeWorkerCount:spikeRound:)`)
   with a parked round.
+- Nothing a test runs holds a cooperative thread: the pool has
+  `processorCount` threads (three on the CI runner), a thread blocked inside
+  a job still counts, and three held threads stopped every other test and
+  the time-limit timers with them (#400). A loop the subject runs until
+  cancelled gets a `RecordingClock(TestClock())` the test moves, not an
+  `ImmediateClock` whose `sleep` never suspends under
+  `TASK_MEGA_YIELD_COUNT=0` (`BenchmarkHandlerTests` `RunTests`); a sync
+  bridge that blocks its caller in `semaphore.wait()` is called on a `Thread`
+  of its own and awaited through a continuation (`runSync` in
+  `AsyncRunnableCommandTests`); and `runStreaming`'s reader blocks a pool
+  thread in `read(2)` until releasing the stream terminates the child, so a
+  test releases it right after the line it needs, and its child `exec`s the
+  sleep so the pid it prints is the pipe's writer, which the test checks is
+  gone (`DarwinGatewayRunStreamingTests`; #401 tracks the product side).
 - An injected clock reaches only what is created inside the test's
   `withDependencies` scope: `@Dependency` captures its values at init, and a
   `.receive(on:)` sink runs outside the scope. A subject that builds an
