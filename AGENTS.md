@@ -29,6 +29,7 @@ swift build
 swift build -c release
 swift test
 swift test --filter ConfigTests
+TASK_MEGA_YIELD_COUNT=0 swift test   # the way CI runs them: no megaYield hops (#396)
 make build
 make install
 make lint    # swift-format + file names (scripts/lint-file-names.swift)
@@ -268,7 +269,10 @@ Shared conventions:
   updates in order starts the stub on its first track (`init(current:)`).
   `TestClock.advance` yields a fixed number
   of times before moving `now`, so a `Task.yield()` before it is a guess and
-  a late sleep counts from the new `now` until `.timeLimit`. Read an absence
+  a late sleep counts from the new `now` until `.timeLimit`. CI sets
+  `TASK_MEGA_YIELD_COUNT=0` (#396): no hops at all, so `ImmediateClock.sleep`
+  does not suspend either, and a test that leans on those hops fails on every
+  run rather than on a busy runner only. Read an absence
   off the recorded outcome (`waitForNoPendingSleeps(of:)`, then
   `elapsedCount(of:)` / `cancelledCount(of:)`) only once every timer the
   subject armed is on record: wait for that sleep's registration, or — where
