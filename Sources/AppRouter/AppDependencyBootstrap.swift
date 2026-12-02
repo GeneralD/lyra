@@ -66,7 +66,7 @@ import Foundation
             )
         }
 
-        func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) -> ScreenState {
+        func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) async -> ScreenState {
             ScreenState(layout: resolveLayout(), isOccluded: false)
         }
     }

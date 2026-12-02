@@ -10,14 +10,24 @@ import Foundation
 ///
 /// A `screenChange` signal always reasserts the layout: the window server can
 /// move the actual window during reconfiguration without our model noticing
-/// (#265), so it must heal on every signal regardless of value equality. A
-/// poll `tick` (vacant selector or occlusion pause) carries no such healing
+/// (#265), so every signal is followed by a reassert regardless of value
+/// equality — signals that arrive while a resolution is waiting share the next
+/// one, which still starts after the last of them (#376). A config reload
+/// reasserts too, since a new selector can pick another display.
+/// A poll `tick` (vacant selector or occlusion pause) carries no such healing
 /// need, so it only reasserts the layout when the resolved value actually
 /// changed — avoiding a periodic `onWindowFrameChange` notification for a
 /// tick that changed nothing.
 private enum ResolutionTrigger {
     case screenChange
     case tick
+
+    /// The trigger a resolution must honour when this one is still waiting and
+    /// `next` arrives (#376): one resolution covers both, and it reasserts the
+    /// layout if either of them asked for that.
+    func merged(with next: ResolutionTrigger) -> ResolutionTrigger {
+        self == .screenChange ? self : next
+    }
 }
 
 /// The top-level presenter managing the overlay application state and layout lifecycle.
@@ -45,6 +55,15 @@ public final class AppPresenter: ObservableObject {
 
     private let ticks = PassthroughSubject<Void, Never>()
     private var pollTask: Task<Void, Never>?
+    /// Runs the queued resolutions one at a time (#376). `resolveState` waits
+    /// for a window snapshot off the main thread, so two resolutions could
+    /// otherwise overlap and apply out of order — an older answer, measured
+    /// before a screen change, landing after the newer one.
+    private var resolveTask: Task<Void, Never>?
+    /// The trigger the next resolution answers. Triggers that arrive while a
+    /// resolution is waiting merge into this one, so a burst costs one more
+    /// snapshot instead of one each.
+    private var pendingTrigger: ResolutionTrigger?
     private var cancellables: Set<AnyCancellable> = []
 
     public init() {}
@@ -58,16 +77,7 @@ public final class AppPresenter: ObservableObject {
             .map { ResolutionTrigger.screenChange }
             .merge(with: ticks.map { ResolutionTrigger.tick })
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] trigger in
-                guard let self else { return }
-                let state = interactor.resolveState(previousScreen: self.lastResolvedScreen, wasPaused: self.isRenderingPaused)
-                switch trigger {
-                case .screenChange: self.layout = state.layout
-                case .tick: if state.layout != self.layout { self.layout = state.layout }
-                }
-                self.isRenderingPaused = state.isOccluded
-                self.lastResolvedScreen = state.screen
-            }
+            .sink { [weak self] trigger in self?.enqueueResolution(trigger) }
             .store(in: &cancellables)
         configInteractor.appStyleChanges
             .receive(on: DispatchQueue.main)
@@ -95,6 +105,11 @@ public final class AppPresenter: ObservableObject {
     public func stop() {
         pollTask?.cancel()
         pollTask = nil
+        // A resolution still waiting for its snapshot resumes later; the cancel
+        // makes it drop that answer instead of applying it to a stopped presenter.
+        resolveTask?.cancel()
+        resolveTask = nil
+        pendingTrigger = nil
         cancellables.removeAll()
         isRenderingPaused = false
         lastResolvedScreen = nil
@@ -145,21 +160,52 @@ public final class AppPresenter: ObservableObject {
     /// occlusion pause settings may have changed, so re-resolve accordingly
     /// (a new selector can pick a different display; an enabled occlusion
     /// pause needs an immediate verdict rather than waiting for the next
-    /// tick) and restart polling to pick up a new selector/debounce/enablement
+    /// tick, and a disabled one resolves unoccluded, which resumes rendering)
+    /// and restart polling to pick up a new selector/debounce/enablement
     /// — all without a daemon restart.
     private func applyConfigChange() {
-        let interactor = screenInteractor
-        if interactor.occlusionPauseEnabled {
-            let state = interactor.resolveState(previousScreen: lastResolvedScreen, wasPaused: isRenderingPaused)
-            layout = state.layout
-            isRenderingPaused = state.isOccluded
-            lastResolvedScreen = state.screen
-        } else {
-            layout = interactor.resolveLayout()
-            isRenderingPaused = false
-            lastResolvedScreen = nil
-        }
+        enqueueResolution(.screenChange)
         restartPolling()
+    }
+
+    /// Queues a resolution for `trigger`, starting the resolve task unless one
+    /// is already running — that one picks the trigger up when its current
+    /// resolution finishes (#376).
+    private func enqueueResolution(_ trigger: ResolutionTrigger) {
+        pendingTrigger = pendingTrigger.map { $0.merged(with: trigger) } ?? trigger
+        guard resolveTask == nil else { return }
+        resolveTask = Task { [weak self] in await self?.resolvePending() }
+    }
+
+    /// Resolves the pending trigger until none is left, one at a time, each
+    /// reading the state the previous one applied. A task that `stop()`
+    /// cancelled leaves everything — including `resolveTask`, which may by then
+    /// belong to a later `start()` — untouched, even once its snapshot arrives.
+    ///
+    /// An answer is applied even when a signal arrived while it waited, though
+    /// it was measured against the configuration and screens read before that
+    /// signal: the resolution queued behind it replaces it right after. Dropping
+    /// it instead could apply nothing at all while snapshots take longer than
+    /// the poll interval — the load #376 is about.
+    private func resolvePending() async {
+        while !Task.isCancelled, let trigger = pendingTrigger {
+            pendingTrigger = nil
+            let state = await screenInteractor.resolveState(
+                previousScreen: lastResolvedScreen, wasPaused: isRenderingPaused)
+            guard !Task.isCancelled else { return }
+            apply(state, for: trigger)
+        }
+        guard !Task.isCancelled else { return }
+        resolveTask = nil
+    }
+
+    private func apply(_ state: ScreenState, for trigger: ResolutionTrigger) {
+        switch trigger {
+        case .screenChange: layout = state.layout
+        case .tick: if state.layout != layout { layout = state.layout }
+        }
+        isRenderingPaused = state.isOccluded
+        lastResolvedScreen = state.screen
     }
 
     /// Cancel any in-flight poll and re-arm from the live selector/debounce/enablement.
