@@ -34,10 +34,10 @@ struct DarwinGatewayRunStreamingTests {
             let fields = first.split(separator: " ")
             #expect(fields.first == "ready")
             pid = try #require(fields.last.flatMap { pid_t($0) })
-            #expect(kill(pid, 0) == 0, "the first line must arrive while the child is still running")
+            #expect(isRunning(pid), "the first line must arrive while the child is still running")
         }  // Releasing the stream and its iterator runs onTermination.
 
-        #expect(await pollUntil { kill(pid, 0) != 0 })
+        #expect(await pollUntil { !isRunning(pid) })
     }
 
     @Test("delivers many lines in order", .timeLimit(.minutes(1)))
@@ -60,4 +60,15 @@ struct DarwinGatewayRunStreamingTests {
 
         #expect(collected == ["done"])
     }
+}
+
+/// Whether `pid` is a process that is still running: neither gone nor a zombie. A child
+/// that has exited keeps its pid until it is reaped, which Foundation does on its own
+/// schedule, so `kill(pid, 0)` succeeds for it and cannot tell it from a running one.
+private func isRunning(_ pid: pid_t) -> Bool {
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    guard sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+    return Int32(info.kp_proc.p_stat) != SZOMB
 }
