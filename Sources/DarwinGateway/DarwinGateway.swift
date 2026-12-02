@@ -253,11 +253,13 @@ extension DarwinGateway: ProcessGateway {
             // now-playing session because `readData(ofLength: 4096)` returns only when it
             // has 4096 bytes or EOF, and the helper's short first line never filled it (#295).
             let reader = PipeLineReader(pipe.fileHandleForReading)
-            reader.start(onLine: { continuation.yield($0) }, onEnd: { continuation.finish() })
+            // Registered before reading starts: a child that closes its stdout at once ends
+            // the stream right away, and `finish()` does not call a handler assigned after it.
             continuation.onTermination = { _ in
                 reader.stop()
                 task.terminate()
             }
+            reader.start(onLine: { continuation.yield($0) }, onEnd: { continuation.finish() })
         }
     }
 }

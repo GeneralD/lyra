@@ -52,6 +52,28 @@ struct DarwinGatewayRunStreamingTests {
         #expect(await pollUntil { !pids.contains(where: isRunning) })
     }
 
+    @Test("ends a child that closed its stdout but keeps running, once the stream ends", .timeLimit(.minutes(1)))
+    func endsChildAfterEarlyEOF() async throws {
+        // The child writes its pid to a file, closes its stdout and keeps running, so the
+        // stream ends at EOF while the child lives, and that end must terminate it. The
+        // cleanup is registered before reading starts: `finish()` does not call a handler
+        // assigned after it, so an EOF read first would leave the child running.
+        let pidFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lyra-run-streaming-\(UUID().uuidString).pid")
+        defer { try? FileManager.default.removeItem(at: pidFile) }
+        var iterator = gateway.runStreaming(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf '%s' $$ > \"$1\"; exec >&-; exec sleep 20", "sh", pidFile.path]
+        ).makeAsyncIterator()
+        #expect(await iterator.next() == nil, "closing stdout ends the stream")
+        let pid = try #require(pid_t(try String(contentsOf: pidFile, encoding: .utf8)))
+        // The iterator is held until the check is done, so releasing it cannot be what ends
+        // the child.
+        defer { withExtendedLifetime(iterator) {} }
+
+        #expect(await pollUntil { !isRunning(pid) })
+    }
+
     @Test("delivers many lines in order", .timeLimit(.minutes(1)))
     func deliversManyLinesInOrder() async {
         let stream = gateway.runStreaming(
