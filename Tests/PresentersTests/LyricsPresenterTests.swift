@@ -238,6 +238,30 @@ struct LyricsPresenterTests {
                 #expect(presenter.displayLyricLines.count == 2)
             }
         }
+
+        @MainActor
+        @Test("each line's decode runs on the presenter's own clock (#386)")
+        func revealUsesPresenterClock() async {
+            let subject = PassthroughSubject<TrackUpdate, Never>()
+            let clock = RecordingClock(TestClock())
+
+            await withDependencies {
+                $0.trackInteractor = StubTrackInteractor(
+                    trackChangePublisher: subject.eraseToAnyPublisher(),
+                    textLayout: TextLayout(decodeEffect: .init(duration: 1))
+                )
+                $0.continuousClock = clock
+            } operation: {
+                let presenter = LyricsPresenter()
+                presenter.start()
+                defer { presenter.stop() }
+
+                // The effects are built in the `.receive(on:)` sink, outside this scope; each
+                // line's first decode frame still lands on the clock injected here.
+                subject.send(TrackUpdate(lyrics: .plain(["Line 1", "Line 2"]), lyricsState: .resolved))
+                #expect(await clock.waitForSleeps(of: .milliseconds(30), count: 2))
+            }
+        }
     }
 
     @Suite("updateActiveLineTick", .timeLimit(.minutes(1)))

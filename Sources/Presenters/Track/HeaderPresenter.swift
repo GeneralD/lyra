@@ -166,16 +166,26 @@ extension HeaderPresenter {
     /// `applyStyle()` never touches these effects, so config pings cannot interrupt a scramble.
     private func makeTitleEffect() -> DecodeEffectState {
         titleEffect?.stop()
-        let effect = DecodeEffectState(config: interactor.decodeEffectConfig)
+        let effect = freshEffect
         titleEffect = effect
         return effect
     }
 
     private func makeArtistEffect() -> DecodeEffectState {
         artistEffect?.stop()
-        let effect = DecodeEffectState(config: interactor.decodeEffectConfig)
+        let effect = freshEffect
         artistEffect = effect
         return effect
+    }
+
+    /// A new effect on this presenter's own dependencies. The effects are built inside the
+    /// `.receive(on: DispatchQueue.main)` sinks, outside any `withDependencies` scope, so a
+    /// plain `DecodeEffectState(...)` there would resolve the clock and random source from the
+    /// process defaults instead of what the presenter was created with (#386).
+    private var freshEffect: DecodeEffectState {
+        withDependencies(from: self) {
+            DecodeEffectState(config: interactor.decodeEffectConfig)
+        }
     }
 }
 

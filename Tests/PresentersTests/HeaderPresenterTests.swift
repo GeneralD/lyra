@@ -279,6 +279,28 @@ struct HeaderPresenterTests {
         }
 
         @MainActor
+        @Test("the scramble runs on the presenter's own clock (#386)")
+        func scrambleUsesPresenterClock() async {
+            let subject = PassthroughSubject<TrackUpdate, Never>()
+            let clock = RecordingClock(TestClock())
+
+            await withDependencies {
+                $0.trackInteractor = Self.makeStub(subject)
+                $0.continuousClock = clock
+            } operation: {
+                let presenter = HeaderPresenter()
+                presenter.start()
+                defer { presenter.stop() }
+
+                // The effects are built in the `.receive(on:)` sink, outside this scope; the
+                // title's and the artist's scramble frames still land on the clock injected here.
+                subject.send(
+                    TrackUpdate(title: "Song", artist: "Artist", lyricsState: .loading, aiResolving: true))
+                #expect(await clock.waitForSleeps(of: .milliseconds(50), count: 2))
+            }
+        }
+
+        @MainActor
         @Test("resolved update after processing settles to the normal color and final text")
         func settlesAfterProcessing() async {
             let subject = PassthroughSubject<TrackUpdate, Never>()
@@ -439,6 +461,9 @@ struct HeaderPresenterTests {
                 $0.trackInteractor = trackStub
                 $0.configInteractor = StubConfigInteractor(
                     appStyleChanges: appStyleChanges.eraseToAnyPublisher())
+                // The scramble's frames are not what this test reads: a clock nobody advances
+                // keeps them parked instead of running on the unimplemented default.
+                $0.continuousClock = TestClock()
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
@@ -489,7 +514,7 @@ struct HeaderPresenterTests {
                 $0.trackInteractor = trackStub
                 $0.configInteractor = StubConfigInteractor(
                     appStyleChanges: appStyleChanges.eraseToAnyPublisher())
-                $0.continuousClock = ImmediateClock()
+                $0.continuousClock = TestClock()
                 $0.randomSource = AlwaysZeroRandomSource()
             } operation: {
                 let presenter = HeaderPresenter()
