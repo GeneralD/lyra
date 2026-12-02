@@ -129,11 +129,14 @@ public final class SpectrumPresenter: ObservableObject {
 
     /// Toggles the occlusion-pause hold (#355). While paused, `isAnimating` is
     /// forced to `false` so `SpectrumView`'s `TimelineView` stops redrawing, and
-    /// every later `tick()` bails before it can flip it back on.
+    /// every later `tick()` bails before it can flip it back on. Resuming
+    /// restores the flag the last tick computed — `motion` is non-empty exactly
+    /// when a bar was still up — so the bars frozen on screen during the pause
+    /// keep animating, and a first tick that finds silence publishes the change
+    /// that clears them instead of leaving them drawn (#375).
     public func setOcclusionPaused(_ paused: Bool) {
         isOcclusionPaused = paused
-        guard paused else { return }
-        setAnimating(false)
+        setAnimating(!paused && !motion.isEmpty)
     }
 
     /// The View reports the length of the bar track (overlay width for

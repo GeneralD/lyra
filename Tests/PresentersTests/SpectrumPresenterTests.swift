@@ -384,6 +384,52 @@ struct SpectrumPresenterTests {
             presenter.tick()
             #expect(presenter.isAnimating)
         }
+
+        @MainActor
+        @Test("bars frozen by the pause are cleared when the first tick after resuming is silent (#375)")
+        func resumingIntoSilenceClearsFrozenBars() async {
+            let interactor = FakeSpectrumInteractor(style: SpectrumPresenterTests.enabledStyle)
+            interactor.magnitudesValue = [1, 0.5, 0.25, 0.125]
+            let presenter = SpectrumPresenterTests.presenter(with: interactor)
+            presenter.start()
+            presenter.updateBarTrackLength(4)
+            interactor.capturingSubject.send(true)
+            #expect(await tickUntil(tick: { presenter.tick() }, until: { presenter.isAnimating }))
+
+            // The pause leaves the bars on screen as the last frame drew them.
+            presenter.setOcclusionPaused(true)
+            #expect(!presenter.isAnimating)
+            #expect(!presenter.binHeights().isEmpty)
+
+            // Resuming restores the flag for the bars still up…
+            interactor.magnitudesValue = [0, 0, 0, 0]
+            presenter.setOcclusionPaused(false)
+            #expect(presenter.isAnimating)
+
+            // …so the silent tick that drops them (noise_reduction 0 passes
+            // silence straight through) flips it back off — a change the View
+            // is told about, which redraws the Canvas without the bars.
+            presenter.tick()
+            #expect(!presenter.isAnimating)
+            #expect(presenter.binHeights().isEmpty)
+        }
+
+        @MainActor
+        @Test("resuming with nothing left on screen keeps the animation paused (#375)")
+        func resumingWithNoBarsStaysPaused() async {
+            let interactor = FakeSpectrumInteractor(style: SpectrumPresenterTests.enabledStyle)
+            interactor.magnitudesValue = [0, 0, 0, 0]
+            let presenter = SpectrumPresenterTests.presenter(with: interactor)
+            presenter.start()
+            presenter.updateBarTrackLength(4)
+            interactor.capturingSubject.send(true)
+            await flushMainQueue()
+            #expect(await tickUntil(3, tick: { presenter.tick() }, until: { presenter.isAnimating }) == false)
+
+            presenter.setOcclusionPaused(true)
+            presenter.setOcclusionPaused(false)
+            #expect(!presenter.isAnimating)
+        }
     }
 
     // MARK: - framerate-independent smoothing (#299)
