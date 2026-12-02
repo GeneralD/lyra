@@ -38,7 +38,7 @@ private final class MutableScreenInteractor: ScreenInteractor, @unchecked Sendab
         currentLayout
     }
 
-    func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) -> ScreenState {
+    func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) async -> ScreenState {
         ScreenState(layout: currentLayout, isOccluded: isOccludedToReturn)
     }
 
@@ -332,23 +332,23 @@ struct AppDependencyBootstrapTests {
         c2.cancel()
     }
 
+    @MainActor
     @Test("UI-test screen fixture never reports occlusion, regardless of the previous verdict (#355)")
-    func uiTestScreenFixtureNeverOccludes() {
+    func uiTestScreenFixtureNeverOccludes() async {
         let bootstrap = AppDependencyBootstrap(
             launchEnvironment: .init(environment: [.uiTestMode: "1"])
         )
 
-        let (enabled, layout, freshState, pausedState) = withDependencies {
+        let screen = withDependencies {
             bootstrap.apply(to: &$0)
         } operation: {
             @Dependency(\.screenInteractor) var screen
-            return (
-                screen.occlusionPauseEnabled,
-                screen.resolveLayout(),
-                screen.resolveState(previousScreen: nil, wasPaused: false),
-                screen.resolveState(previousScreen: nil, wasPaused: true)
-            )
+            return screen
         }
+        let enabled = screen.occlusionPauseEnabled
+        let layout = screen.resolveLayout()
+        let freshState = await screen.resolveState(previousScreen: nil, wasPaused: false)
+        let pausedState = await screen.resolveState(previousScreen: nil, wasPaused: true)
 
         #expect(enabled == false)
         #expect(freshState.isOccluded == false)

@@ -19,21 +19,44 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
     var existingConfigPath: String? { nil }
 }
 
+/// The snapshot `CountingScreenProvider` hands out, so a test can tell that
+/// every measurement used the one snapshot the resolution took (#376).
+private let countedSnapshot = WindowSnapshot(frames: [CGRect(x: 1, y: 2, width: 3, height: 4)])
+
 private final class CountingScreenProvider: ScreenProvider, @unchecked Sendable {
     var screens: [ScreenInfo] = []
     var mainScreen: ScreenInfo? = nil
     var occupancyHandler: @Sendable (ScreenInfo) -> Double = { _ in 0 }
     var coverageHandler: @Sendable (ScreenInfo) -> Double = { _ in 0 }
+    private(set) var snapshotCallCount = 0
+    private(set) var backgroundSnapshotCallCount = 0
     private(set) var occupancyCallCount = 0
     private(set) var coverageCallCount = 0
+    /// Every snapshot `windowOccupancy` / `windowCoverage` measured against.
+    private(set) var measuredSnapshots: [WindowSnapshot] = []
 
-    func windowOccupancy(for screen: ScreenInfo) -> Double {
+    /// Each WindowServer call the interactor asked for, on either path.
+    var totalSnapshotCount: Int { snapshotCallCount + backgroundSnapshotCallCount }
+
+    func windowSnapshot() -> WindowSnapshot {
+        snapshotCallCount += 1
+        return countedSnapshot
+    }
+
+    func windowSnapshotInBackground() async -> WindowSnapshot {
+        backgroundSnapshotCallCount += 1
+        return countedSnapshot
+    }
+
+    func windowOccupancy(for screen: ScreenInfo, in snapshot: WindowSnapshot) -> Double {
         occupancyCallCount += 1
+        measuredSnapshots.append(snapshot)
         return occupancyHandler(screen)
     }
 
-    func windowCoverage(for screen: ScreenInfo) -> Double {
+    func windowCoverage(for screen: ScreenInfo, in snapshot: WindowSnapshot) -> Double {
         coverageCallCount += 1
+        measuredSnapshots.append(snapshot)
         return coverageHandler(screen)
     }
 }
@@ -44,11 +67,15 @@ private struct StubScreenProvider: ScreenProvider {
     var occupancyHandler: @Sendable (ScreenInfo) -> Double = { _ in 0 }
     var coverageHandler: @Sendable (ScreenInfo) -> Double = { _ in 0 }
 
-    func windowOccupancy(for screen: ScreenInfo) -> Double {
+    func windowSnapshot() -> WindowSnapshot { WindowSnapshot(frames: []) }
+
+    func windowSnapshotInBackground() async -> WindowSnapshot { WindowSnapshot(frames: []) }
+
+    func windowOccupancy(for screen: ScreenInfo, in snapshot: WindowSnapshot) -> Double {
         occupancyHandler(screen)
     }
 
-    func windowCoverage(for screen: ScreenInfo) -> Double {
+    func windowCoverage(for screen: ScreenInfo, in snapshot: WindowSnapshot) -> Double {
         coverageHandler(screen)
     }
 }
@@ -273,7 +300,7 @@ struct ScreenInteractorImplTests {
             #expect(layout.windowFrame == smallScreen.frame)
         }
 
-        @Test(".vacant calls windowOccupancy exactly N times for N screens (regression: #279)")
+        @Test(".vacant measures each of N screens once, against one window snapshot (regression: #279, #376)")
         func vacantOccupancyCallCount() {
             let provider = CountingScreenProvider()
             provider.screens = twoScreens
@@ -285,11 +312,52 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
+            let layout = interactor.resolveLayout()
+
+            // Occupancy is measured exactly N times (once per screen), not 2(N-1)
+            // times as with Array.min(by:) calling the comparator twice per
+            // comparison (#279), and all N against a single WindowServer call (#376).
+            #expect(provider.occupancyCallCount == twoScreens.count)
+            #expect(provider.snapshotCallCount == 1)
+            #expect(provider.backgroundSnapshotCallCount == 0)
+            #expect(provider.measuredSnapshots == Array(repeating: countedSnapshot, count: twoScreens.count))
+            #expect(layout.windowFrame == smallScreen.frame)
+        }
+
+        @Test(".vacant with a single screen takes no window snapshot (#376)")
+        func vacantSingleScreenSkipsSnapshot() {
+            let provider = CountingScreenProvider()
+            provider.screens = [smallScreen]
+
+            let interactor = withDependencies {
+                $0.configUseCase = StubConfigUseCase(style: AppStyle(screen: .vacant))
+                $0.screenProvider = provider
+            } operation: {
+                ScreenInteractorImpl()
+            }
+            let layout = interactor.resolveLayout()
+
+            #expect(provider.totalSnapshotCount == 0)
+            #expect(provider.occupancyCallCount == 0)
+            #expect(layout.windowFrame == smallScreen.frame)
+        }
+
+        @Test("resolveLayout takes no window snapshot for occlusion pause, which it does not judge (#376)")
+        func resolveLayoutIgnoresOcclusion() {
+            let provider = CountingScreenProvider()
+            provider.screens = twoScreens
+
+            let interactor = withDependencies {
+                $0.configUseCase = StubConfigUseCase(
+                    style: AppStyle(screen: .main, occlusionPause: OcclusionPauseStyle(enabled: true, threshold: 0.9))
+                )
+                $0.screenProvider = provider
+            } operation: {
+                ScreenInteractorImpl()
+            }
             _ = interactor.resolveLayout()
 
-            // CGWindowListCopyWindowInfo must be called exactly N times (once per screen),
-            // not 2(N-1) times as with Array.min(by:) calling the comparator twice per comparison.
-            #expect(provider.occupancyCallCount == twoScreens.count)
+            #expect(provider.totalSnapshotCount == 0)
         }
 
         @Test("screenDebounce reflects config value")
@@ -369,8 +437,9 @@ struct ScreenInteractorImplTests {
 
     @Suite("resolveState")
     struct ResolveStateTests {
+        @MainActor
         @Test("disabled occlusion pause never occludes, regardless of coverage")
-        func disabledNeverOccludes() {
+        func disabledNeverOccludes() async {
             let interactor = withDependencies {
                 $0.configUseCase = StubConfigUseCase(
                     style: AppStyle(screen: .primary, occlusionPause: OcclusionPauseStyle(enabled: false, threshold: 0.5))
@@ -379,12 +448,13 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
-            let state = interactor.resolveState(previousScreen: nil, wasPaused: false)
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
             #expect(state.isOccluded == false)
         }
 
+        @MainActor
         @Test("enabled, not paused, coverage at or above threshold occludes")
-        func enabledNotPausedAboveThreshold() {
+        func enabledNotPausedAboveThreshold() async {
             let interactor = withDependencies {
                 $0.configUseCase = StubConfigUseCase(
                     style: AppStyle(screen: .primary, occlusionPause: OcclusionPauseStyle(enabled: true, threshold: 0.9))
@@ -393,12 +463,13 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
-            let state = interactor.resolveState(previousScreen: nil, wasPaused: false)
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
             #expect(state.isOccluded == true)
         }
 
+        @MainActor
         @Test("enabled, not paused, coverage below threshold does not occlude")
-        func enabledNotPausedBelowThreshold() {
+        func enabledNotPausedBelowThreshold() async {
             let interactor = withDependencies {
                 $0.configUseCase = StubConfigUseCase(
                     style: AppStyle(screen: .primary, occlusionPause: OcclusionPauseStyle(enabled: true, threshold: 0.9))
@@ -407,12 +478,13 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
-            let state = interactor.resolveState(previousScreen: nil, wasPaused: false)
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
             #expect(state.isOccluded == false)
         }
 
+        @MainActor
         @Test("while paused, coverage within the hysteresis band keeps occluding")
-        func pausedWithinHysteresisStaysOccluded() {
+        func pausedWithinHysteresisStaysOccluded() async {
             let interactor = withDependencies {
                 $0.configUseCase = StubConfigUseCase(
                     style: AppStyle(screen: .primary, occlusionPause: OcclusionPauseStyle(enabled: true, threshold: 0.9))
@@ -421,12 +493,13 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
-            let state = interactor.resolveState(previousScreen: largeScreen, wasPaused: true)
+            let state = await interactor.resolveState(previousScreen: largeScreen, wasPaused: true)
             #expect(state.isOccluded == true)
         }
 
+        @MainActor
         @Test("while paused, coverage below the hysteresis band resumes")
-        func pausedBelowHysteresisResumes() {
+        func pausedBelowHysteresisResumes() async {
             let interactor = withDependencies {
                 $0.configUseCase = StubConfigUseCase(
                     style: AppStyle(screen: .primary, occlusionPause: OcclusionPauseStyle(enabled: true, threshold: 0.9))
@@ -435,12 +508,13 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
-            let state = interactor.resolveState(previousScreen: largeScreen, wasPaused: true)
+            let state = await interactor.resolveState(previousScreen: largeScreen, wasPaused: true)
             #expect(state.isOccluded == false)
         }
 
+        @MainActor
         @Test("resolveState's layout matches resolveLayout()")
-        func layoutMatchesResolveLayout() {
+        func layoutMatchesResolveLayout() async {
             let interactor = withDependencies {
                 $0.configUseCase = StubConfigUseCase(
                     style: AppStyle(screen: .index(1), occlusionPause: OcclusionPauseStyle(enabled: true, threshold: 0.9))
@@ -449,15 +523,16 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
-            let state = interactor.resolveState(previousScreen: nil, wasPaused: false)
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
             let layout = interactor.resolveLayout()
             #expect(state.layout == layout)
         }
 
+        @MainActor
         @Test(
-            ".vacant + enabled calls windowOccupancy once per screen and windowCoverage exactly once, from a single resolveScreen() resolution"
+            ".vacant + enabled measures occupancy once per screen and coverage exactly once, against one background snapshot (#355, #376)"
         )
-        func vacantEnabledCallCounts() {
+        func vacantEnabledCallCounts() async {
             let provider = CountingScreenProvider()
             provider.screens = twoScreens
             provider.occupancyHandler = { $0.frame == largeScreen.frame ? 0.7 : 0.1 }
@@ -471,18 +546,100 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
-            let state = interactor.resolveState(previousScreen: nil, wasPaused: false)
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
 
-            // A single resolveScreen() call: windowOccupancy fires once per screen
+            // A single screen resolution: occupancy is measured once per screen
             // (vacant selection, mirroring the #279 regression test), and
-            // windowCoverage fires exactly once, for the resolved screen only.
+            // coverage exactly once, for the resolved screen only — all of them
+            // against one WindowServer call, taken off the main thread (#376).
             #expect(provider.occupancyCallCount == twoScreens.count)
             #expect(provider.coverageCallCount == 1)
+            #expect(provider.backgroundSnapshotCallCount == 1)
+            #expect(provider.snapshotCallCount == 0)
+            #expect(provider.measuredSnapshots == Array(repeating: countedSnapshot, count: twoScreens.count + 1))
+            #expect(state.screen == smallScreen)
             #expect(state.isOccluded == true)
         }
 
+        @MainActor
+        @Test(
+            "takes no window snapshot when neither selection nor occlusion needs one (#376)",
+            arguments: [
+                (ScreenSelector.vacant, [smallScreen]),
+                (.main, twoScreens),
+                (.largest, twoScreens),
+            ]
+        )
+        func skipsSnapshotWhenUnneeded(selector: ScreenSelector, screens: [ScreenInfo]) async {
+            let provider = CountingScreenProvider()
+            provider.screens = screens
+            provider.mainScreen = screens.last
+
+            let interactor = withDependencies {
+                $0.configUseCase = StubConfigUseCase(
+                    style: AppStyle(screen: selector, occlusionPause: OcclusionPauseStyle(enabled: false, threshold: 0.9))
+                )
+                $0.screenProvider = provider
+            } operation: {
+                ScreenInteractorImpl()
+            }
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
+
+            #expect(provider.totalSnapshotCount == 0)
+            #expect(state.isOccluded == false)
+            #expect(state.layout == interactor.resolveLayout())
+        }
+
+        @MainActor
+        @Test("occlusion pause on a single screen takes exactly one background snapshot for its coverage (#376)")
+        func occlusionOnSingleScreenTakesOneSnapshot() async {
+            let provider = CountingScreenProvider()
+            provider.screens = [largeScreen]
+            provider.coverageHandler = { _ in 0.95 }
+
+            let interactor = withDependencies {
+                $0.configUseCase = StubConfigUseCase(
+                    style: AppStyle(screen: .vacant, occlusionPause: OcclusionPauseStyle(enabled: true, threshold: 0.9))
+                )
+                $0.screenProvider = provider
+            } operation: {
+                ScreenInteractorImpl()
+            }
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
+
+            #expect(provider.backgroundSnapshotCallCount == 1)
+            #expect(provider.snapshotCallCount == 0)
+            #expect(provider.occupancyCallCount == 0)
+            #expect(provider.measuredSnapshots == [countedSnapshot])
+            #expect(state.screen == largeScreen)
+            #expect(state.isOccluded == true)
+        }
+
+        @MainActor
+        @Test("occlusion pause with no screen takes no window snapshot and does not occlude (#376)")
+        func occlusionWithoutScreensSkipsSnapshot() async {
+            let provider = CountingScreenProvider()
+            provider.coverageHandler = { _ in 1 }
+
+            let interactor = withDependencies {
+                $0.configUseCase = StubConfigUseCase(
+                    style: AppStyle(screen: .main, occlusionPause: OcclusionPauseStyle(enabled: true, threshold: 0.9))
+                )
+                $0.screenProvider = provider
+            } operation: {
+                ScreenInteractorImpl()
+            }
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
+
+            #expect(provider.totalSnapshotCount == 0)
+            #expect(state.screen == nil)
+            #expect(state.isOccluded == false)
+            #expect(state.layout == ScreenLayout())
+        }
+
+        @MainActor
         @Test(".vacant + disabled never calls windowCoverage")
-        func vacantDisabledSkipsCoverage() {
+        func vacantDisabledSkipsCoverage() async {
             let provider = CountingScreenProvider()
             provider.screens = twoScreens
             provider.occupancyHandler = { $0.frame == largeScreen.frame ? 0.7 : 0.1 }
@@ -495,16 +652,20 @@ struct ScreenInteractorImplTests {
             } operation: {
                 ScreenInteractorImpl()
             }
-            let state = interactor.resolveState(previousScreen: nil, wasPaused: false)
+            let state = await interactor.resolveState(previousScreen: nil, wasPaused: false)
 
             #expect(provider.coverageCallCount == 0)
+            #expect(provider.backgroundSnapshotCallCount == 1)
+            #expect(provider.snapshotCallCount == 0)
+            #expect(state.screen == smallScreen)
             #expect(state.isOccluded == false)
         }
 
+        @MainActor
         @Test(
             ".vacant re-selecting a different screen does not inherit the previous screen's resume hysteresis (regression: #355)"
         )
-        func vacantScreenSwitchDoesNotLeakHysteresis() {
+        func vacantScreenSwitchDoesNotLeakHysteresis() async {
             let provider = CountingScreenProvider()
             provider.screens = twoScreens
             // Tick 1: smallScreen is least occupied, so .vacant selects it.
@@ -520,7 +681,7 @@ struct ScreenInteractorImplTests {
                 ScreenInteractorImpl()
             }
 
-            let first = interactor.resolveState(previousScreen: nil, wasPaused: false)
+            let first = await interactor.resolveState(previousScreen: nil, wasPaused: false)
             #expect(first.isOccluded == true)
             #expect(first.screen == smallScreen)
 
@@ -533,13 +694,14 @@ struct ScreenInteractorImplTests {
             provider.occupancyHandler = { $0.frame == largeScreen.frame ? 0.1 : 0.9 }
             provider.coverageHandler = { _ in 0.87 }
 
-            let second = interactor.resolveState(previousScreen: first.screen, wasPaused: first.isOccluded)
+            let second = await interactor.resolveState(previousScreen: first.screen, wasPaused: first.isOccluded)
             #expect(second.screen == largeScreen)
             #expect(second.isOccluded == false)
         }
 
+        @MainActor
         @Test(".vacant re-selecting the SAME screen still applies the resume hysteresis (regression: #355)")
-        func vacantSameScreenStillAppliesHysteresis() {
+        func vacantSameScreenStillAppliesHysteresis() async {
             let provider = CountingScreenProvider()
             provider.screens = twoScreens
             // .vacant selects smallScreen on both ticks — occupancy never flips.
@@ -555,14 +717,14 @@ struct ScreenInteractorImplTests {
                 ScreenInteractorImpl()
             }
 
-            let first = interactor.resolveState(previousScreen: nil, wasPaused: false)
+            let first = await interactor.resolveState(previousScreen: nil, wasPaused: false)
             #expect(first.isOccluded == true)
             #expect(first.screen == smallScreen)
 
             // Same screen resolved again; coverage (0.87) sits within the resume
             // hysteresis band (>= 0.85), so it must still be reported as occluded.
             provider.coverageHandler = { _ in 0.87 }
-            let second = interactor.resolveState(previousScreen: first.screen, wasPaused: first.isOccluded)
+            let second = await interactor.resolveState(previousScreen: first.screen, wasPaused: first.isOccluded)
             #expect(second.screen == smallScreen)
             #expect(second.isOccluded == true)
         }

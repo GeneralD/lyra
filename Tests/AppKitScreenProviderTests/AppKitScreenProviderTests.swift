@@ -1,5 +1,6 @@
 import AppKit
 import Domain
+import TestSupport
 import Testing
 
 @testable import AppKitScreenProvider
@@ -34,7 +35,7 @@ struct AppKitScreenProviderTests {
         // filtering, CG→AppKit conversion, and area-sum occupancy math.
         // Value may exceed 1 due to overlapping windows double-counting —
         // we only assert it's finite and non-negative.
-        let occupancy = provider.windowOccupancy(for: screen)
+        let occupancy = provider.windowOccupancy(for: screen, in: provider.windowSnapshot())
         #expect(occupancy >= 0)
         #expect(occupancy.isFinite)
     }
@@ -46,18 +47,19 @@ struct AppKitScreenProviderTests {
         let zero = ScreenInfo(frame: .zero, visibleFrame: .zero)
 
         // Delegates to ScreenInfo.occupancy which short-circuits to 1 on zero area.
-        #expect(provider.windowOccupancy(for: zero) == 1)
+        #expect(provider.windowOccupancy(for: zero, in: WindowSnapshot(frames: [])) == 1)
     }
 
     @MainActor
     @Test("windowCoverage returns a non-negative, bounded value for a real screen")
-    func windowCoverageForRealScreen() {
+    func windowCoverageForRealScreen() async {
         let provider = AppKitScreenProvider()
         guard let screen = provider.mainScreen else { return }
 
-        // Exercises the full delegation path: CGWindowList enumeration,
-        // filtering, CG→AppKit conversion, and union-area coverage math.
-        let coverage = provider.windowCoverage(for: screen)
+        // Exercises the full delegation path through the background snapshot:
+        // CGWindowList enumeration on the provider's queue, filtering,
+        // CG→AppKit conversion, and union-area coverage math.
+        let coverage = provider.windowCoverage(for: screen, in: await provider.windowSnapshotInBackground())
         #expect(coverage >= 0)
         #expect(coverage <= 1)
     }
@@ -69,7 +71,23 @@ struct AppKitScreenProviderTests {
         let zero = ScreenInfo(frame: .zero, visibleFrame: .zero)
 
         // Delegates to ScreenInfo.coverage which short-circuits to 1 on zero area.
-        #expect(provider.windowCoverage(for: zero) == 1)
+        #expect(provider.windowCoverage(for: zero, in: WindowSnapshot(frames: [])) == 1)
+    }
+
+    @Test("windowOccupancy and windowCoverage measure the snapshot they are given")
+    func measuresGivenSnapshot() {
+        let provider = AppKitScreenProvider(windowInfoList: { nil })
+        let screen = ScreenInfo(
+            frame: CGRect(x: 0, y: 0, width: 100, height: 100),
+            visibleFrame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let snapshot = WindowSnapshot(frames: [
+            CGRect(x: 0, y: 0, width: 50, height: 100),
+            CGRect(x: 25, y: 0, width: 50, height: 100),
+        ])
+
+        // Overlapping halves: occupancy sums them, coverage takes their union.
+        #expect(provider.windowOccupancy(for: screen, in: snapshot) == 1)
+        #expect(abs(provider.windowCoverage(for: screen, in: snapshot) - 0.75) < 0.0001)
     }
 
     @Suite("flippedToAppKit")
@@ -330,19 +348,82 @@ struct AppKitScreenProviderTests {
         }
     }
 
-    @Suite("window info lookup")
+    @Suite("window info lookup", .timeLimit(.minutes(1)))
     struct WindowInfoLookup {
         // The CGWindowList query is injected so the nil-return guard — the path
-        // taken when the window server cannot enumerate — is reachable.
-        @Test("nil window info yields zero occupancy and coverage")
-        func nilWindowInfo() {
+        // taken when the window server cannot enumerate — and every filter are
+        // reachable with known input.
+        @MainActor
+        @Test("nil window info yields an empty snapshot on both paths")
+        func nilWindowInfo() async {
             let provider = AppKitScreenProvider(windowInfoList: { nil })
-            let screen = ScreenInfo(
-                frame: CGRect(x: 0, y: 0, width: 100, height: 100),
-                visibleFrame: CGRect(x: 0, y: 0, width: 100, height: 100))
 
-            #expect(provider.windowOccupancy(for: screen) == 0)
-            #expect(provider.windowCoverage(for: screen) == 0)
+            #expect(provider.windowSnapshot() == WindowSnapshot(frames: []))
+            #expect(await provider.windowSnapshotInBackground() == WindowSnapshot(frames: []))
+        }
+
+        @MainActor
+        @Test("keeps other apps' normal-level windows, flipped into AppKit coordinates, and drops the rest")
+        func filtersAndFlips() {
+            let provider = AppKitScreenProvider(windowInfoList: { windowInfoFixture() })
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+
+            #expect(
+                provider.windowSnapshot()
+                    == WindowSnapshot(frames: [keptWindow.flippedToAppKit(primaryHeight: primaryHeight)]))
+        }
+
+        @MainActor
+        @Test("the background snapshot calls the window list once, off the main thread, and matches the synchronous one (#376)")
+        func backgroundSnapshotRunsOffMainThread() async {
+            let onMainThread = Collector<Bool>()
+            let provider = AppKitScreenProvider(windowInfoList: {
+                onMainThread.append(Thread.isMainThread)
+                return windowInfoFixture()
+            })
+
+            let background = await provider.windowSnapshotInBackground()
+
+            #expect(onMainThread.values == [false])
+            #expect(background == provider.windowSnapshot())
+            #expect(onMainThread.values == [false, true])
         }
     }
+}
+
+/// The one window `windowInfoFixture()` lists that the provider keeps.
+private let keptWindow = CGRect(x: 10, y: 20, width: 30, height: 40)
+
+/// A window list as `CGWindowListCopyWindowInfo` returns it: one window the
+/// provider keeps, then one entry for each reason it drops a window. Built per
+/// call, since the dictionaries are not `Sendable`.
+private func windowInfoFixture() -> [[String: Any]] {
+    let otherPID = Int(ProcessInfo.processInfo.processIdentifier) + 1
+    let ownPID = Int(ProcessInfo.processInfo.processIdentifier)
+    func bounds(_ rect: CGRect) -> NSDictionary { rect.dictionaryRepresentation as NSDictionary }
+    func entry(layer: Int?, pid: Int?, bounds: Any?) -> [String: Any] {
+        [
+            kCGWindowLayer as String: layer as Any?,
+            kCGWindowOwnerPID as String: pid as Any?,
+            kCGWindowBounds as String: bounds,
+        ].compactMapValues { $0 }
+    }
+    return [
+        entry(layer: 0, pid: otherPID, bounds: bounds(keptWindow)),
+        // A status-bar-level window, not a normal app window.
+        entry(layer: 25, pid: otherPID, bounds: bounds(keptWindow)),
+        // lyra's own overlay.
+        entry(layer: 0, pid: ownPID, bounds: bounds(keptWindow)),
+        // Zero-sized windows cover nothing.
+        entry(layer: 0, pid: otherPID, bounds: bounds(CGRect(x: 0, y: 0, width: 0, height: 40))),
+        entry(layer: 0, pid: otherPID, bounds: bounds(CGRect(x: 0, y: 0, width: 30, height: 0))),
+        // Bounds that are not a rect dictionary: one missing its size, and one
+        // that is no dictionary at all.
+        entry(layer: 0, pid: otherPID, bounds: ["X": 10, "Y": 20] as NSDictionary),
+        entry(layer: 0, pid: otherPID, bounds: "10,20,30,40"),
+        // Missing fields.
+        entry(layer: nil, pid: otherPID, bounds: bounds(keptWindow)),
+        entry(layer: 0, pid: nil, bounds: bounds(keptWindow)),
+        entry(layer: 0, pid: otherPID, bounds: nil),
+    ]
 }
