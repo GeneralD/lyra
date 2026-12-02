@@ -15,9 +15,11 @@ import Foundation
 /// is why beats tower over one-frame transients. The View's Canvas
 /// reads the result through `binHeights()`, which never mutates state — a
 /// Canvas draw closure runs during view update, where publishing changes is
-/// illegal. `isAnimating` gates the View's `TimelineView` exactly like
-/// `RipplePresenter` (#258): while nothing is captured and every bar has
-/// fallen away, the timeline pauses and the Canvas stops redrawing.
+/// illegal. `isAnimating` gates the View's `TimelineView` like
+/// `RipplePresenter` (#258): once every bar has fallen away, the timeline
+/// pauses and the Canvas stops redrawing — after the capture ends, and also
+/// while it is still running on silence (#375), since there is nothing to draw
+/// until a bar rises again.
 @MainActor
 public final class SpectrumPresenter: ObservableObject {
     /// Per-bar filter state: `mem` is the leaky-integral accumulator (the
@@ -173,13 +175,15 @@ public final class SpectrumPresenter: ObservableObject {
             )
         }
         adjustSens(silence: fresh.allSatisfy { $0 == 0 }, framerateMod: constants.framerateMod)
-        let animating =
-            capturing
-            || motion.contains {
-                $0.mem > Self.silenceThreshold || $0.prev > Self.silenceThreshold
-            }
+        // A capture that only hears silence leaves nothing to draw either, so
+        // it pauses the View's timeline too; the next tick that raises a bar
+        // resumes it (#375).
+        let animating = motion.contains {
+            $0.mem > Self.silenceThreshold || $0.prev > Self.silenceThreshold
+        }
         // Once the falloff finishes, drop the state entirely so idle ticks
-        // can bail out on the guard above without per-frame array work.
+        // after the capture ends can bail out on the guard above without
+        // per-frame array work.
         if !animating { motion = [] }
         setAnimating(animating)
     }

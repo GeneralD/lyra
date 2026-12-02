@@ -222,18 +222,58 @@ struct SpectrumPresenterTests {
     }
 
     @MainActor
-    @Test("no width reported yet yields no bars")
+    @Test("no width reported yet yields no bars and nothing to animate (#375)")
     func zeroWidthNoBars() async {
         let interactor = FakeSpectrumInteractor(style: Self.enabledStyle)
         interactor.magnitudesValue = [1, 1, 1, 1]
         let presenter = Self.presenter(with: interactor)
         presenter.start()
         interactor.capturingSubject.send(true)
+        // The capture flag reaches the presenter through `.receive(on: main)`;
+        // flushing that queue makes the ticks below run while capturing.
+        await flushMainQueue()
 
-        // Capturing flips isAnimating on, but with width 0 the derived count
-        // is 0, so there is nothing to draw until the View reports a width.
-        #expect(await tickUntil(tick: { presenter.tick() }, until: { presenter.isAnimating }))
+        // With width 0 the derived count is 0, so there is nothing to draw
+        // and the timeline stays paused until the View reports a width…
+        #expect(await tickUntil(3, tick: { presenter.tick() }, until: { presenter.isAnimating }) == false)
         #expect(presenter.binHeights().isEmpty)
+
+        // …and the first tick after one is reported animates — the capture
+        // was running all along.
+        presenter.updateBarTrackLength(4)
+        presenter.tick()
+        #expect(presenter.isAnimating)
+        #expect(presenter.binHeights() == [1, 1, 1, 1])
+    }
+
+    @MainActor
+    @Test("a capture that falls silent pauses the animation, and a rising bar resumes it (#375)")
+    func silentCapturePausesAnimation() async {
+        let interactor = FakeSpectrumInteractor(style: Self.enabledStyle)
+        interactor.magnitudesValue = [1, 0.5, 0.25, 0.125]
+        let presenter = Self.presenter(with: interactor)
+        presenter.start()
+        presenter.updateBarTrackLength(4)
+        interactor.capturingSubject.send(true)
+        #expect(await tickUntil(tick: { presenter.tick() }, until: { presenter.isAnimating }))
+
+        // noise_reduction 0 passes the input straight through, so one silent
+        // frame drops every bar to zero while the capture keeps running.
+        interactor.magnitudesValue = [0, 0, 0, 0]
+        presenter.tick()
+        #expect(!presenter.isAnimating)
+        #expect(presenter.binHeights().isEmpty)
+
+        // Silence keeps it paused…
+        presenter.tick()
+        #expect(!presenter.isAnimating)
+
+        // …until sound returns (autosens has raised the gain by now, so only
+        // the bar's presence is asserted, not its height).
+        interactor.magnitudesValue = [0.5, 0, 0, 0]
+        presenter.tick()
+        #expect(presenter.isAnimating)
+        #expect((presenter.binHeights().first ?? 0) > 0)
     }
 
     @MainActor

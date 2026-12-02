@@ -916,6 +916,10 @@ struct AppRouterTests {
         await rates.settle { ($0.last ?? 0) > 0 }
         ripplePresenter?.handleMouseLocation(CGPoint(x: 100, y: 100))
         #expect(ripplePresenter?.isAnimating == true)
+        // The spectrum animates only while it has bars to draw (#375), and the
+        // bar count comes from the length the View reports once it lays out.
+        // No View lays out here, so the test reports one in its place.
+        spectrumPresenter?.updateBarTrackLength(40)
         spectrumInteractor.capturingSubject.send(true)
         #expect(await tickUntil(tick: { driver.fire() }, until: { spectrumPresenter?.isAnimating == true }))
 

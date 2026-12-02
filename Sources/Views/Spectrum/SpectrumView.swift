@@ -21,9 +21,10 @@ public struct SpectrumView: View {
         if presenter.isEnabled {
             let style = presenter.style
             GeometryReader { proxy in
-                // Pause the per-frame timeline while nothing is captured and
-                // every bar has decayed away, so an enabled-but-silent
-                // spectrum stops redrawing the Canvas (#252 / #258 pattern).
+                // Pause the per-frame timeline while every bar has decayed
+                // away — capture stopped, or still running on silence (#375) —
+                // so an enabled-but-silent spectrum stops redrawing the Canvas
+                // (#252 / #258 pattern).
                 TimelineView(.animation(paused: !presenter.isAnimating)) { timeline in
                     Canvas { context, size in
                         // Capturing the timeline's date ties the Canvas to the
