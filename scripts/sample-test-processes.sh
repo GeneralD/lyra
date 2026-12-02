@@ -12,11 +12,13 @@
 # <out-dir>/HHMMSS-PID.txt every tick: a two-second `sample` of each test process among
 #                          those descendants, so a process that is not this step's is
 #                          never touched.
+# <out-dir>/self-check.txt a `sample` of <root-pid> taken once at start, so every run
+#                          shows that `sample` works on the runner.
 # <out-dir>/errors.txt     the samples that could not be taken.
 #
 # SwiftPM runs XCTest and Swift Testing in a helper process. CI's toolchain (Swift Testing
-# 1902) runs the whole package in one helper per `swift test` call, which lives about 12 s
-# in a green run, so a green run is sampled only when a tick falls inside that window.
+# 1902) runs the whole package in one helper per `swift test` call, which lives 4-12 s in a
+# green run, so a green run is sampled only when a tick falls inside that window.
 # Newer toolchains (2403) start one helper per test target, each living well under a
 # second. A stalled helper lives for minutes and is sampled on every tick.
 #
@@ -79,6 +81,12 @@ sampled() {
   sample "$pid" 2 10 -mayDie -file "$file" > /dev/null 2>&1 \
     || sudo -n sample "$pid" 2 10 -mayDie -file "$file" > /dev/null 2>&1
 }
+
+# Proves on every run, a green one included, that `sample` works on this runner: the test
+# helper of a green run lives only a few seconds and is seldom caught by a tick. The step's
+# own shell is sampled, never a test process.
+sampled "$root" "$out/self-check.txt" \
+  || printf 'self-check: sample of %s failed\n' "$root" >> "$out/errors.txt"
 
 tick=0
 while [[ "$tick" -lt "$max_ticks" ]]; do
