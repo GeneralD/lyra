@@ -37,7 +37,7 @@ repository (without `-D` the files land in the current directory), and do it bef
 "Re-run all jobs", which deletes the earlier attempt's artifacts:
 
 ```sh
-gh run download <run-id> -n test-process-samples-attempt-1 -D "$(mktemp -d)"
+gh run download <run-id> -n test-process-samples-attempt-N -D "$(mktemp -d)"
 ```
 
 `scripts/sample-test-processes.sh` writes it from the test step: every 15 s, a `sample`
