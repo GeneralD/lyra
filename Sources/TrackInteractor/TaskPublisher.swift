@@ -13,10 +13,13 @@ import os
 ///
 /// - The operation returning finishes the publisher.
 /// - Cancelling the subscription cancels the operation's task. A `send` waiting for demand
-///   then returns at once, and neither a later `send` nor the operation's return reaches the
-///   subscriber. A value already being handed over when the cancel lands can still arrive,
-///   as with any Combine publisher: the hand-over runs outside the lock, so that a subscriber
-///   may request or cancel from inside `receive`.
+///   then returns at once, and neither a later `send` nor a later return reaches the
+///   subscriber. A value or the completion already being handed over when the cancel lands
+///   can still arrive after `cancel()` has returned, as with any Combine publisher: a
+///   hand-over reads the subscriber under the lock and calls it outside, so that a
+///   subscriber may request or cancel from inside `receive` (the lock is not recursive).
+///   Only the operation's task hands over, so each value arrives at most once, and nothing
+///   follows the completion.
 struct TaskPublisher<Output: Sendable> {
     private let operation: @Sendable (Emitter) async -> Void
 
