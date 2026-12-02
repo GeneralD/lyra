@@ -16,11 +16,15 @@ struct DarwinGatewayRunStreamingTests {
         // whose calling thread was blocked on a semaphore, because it was
         // yielded from a raw GCD thread instead of the cooperative pool.
         //
-        // `exec` turns the shell into the sleep, so the process that holds the pipe
-        // is the one `runStreaming` started, under the pid the line reports. Ending
-        // the stream terminates it, and the reader's blocking read sees EOF at once.
-        // Without `exec`, only the shell was terminated: its `sleep 30` kept the pipe
-        // open, and the read held a cooperative thread for the whole 30 s (#400).
+        // The reader blocks a cooperative thread in `read(2)` until the pipe's
+        // writer is gone, and only releasing the stream terminates the child — in
+        // this test's body, which needs a thread of its own. In #400 the other
+        // threads were held by other tests, so the body could not run and the read
+        // held its thread until `sleep 30` ran out. `exec` turns the shell into the
+        // sleep, so the pid the line reports is the pipe's writer, and checking that
+        // pid is gone checks that releasing the stream ends the read. (Here
+        // `terminate()` also stops a shell's `sleep`, since the child runs in a
+        // process group of its own; the check does not lean on that.)
         let pid: pid_t
         do {
             let stream = gateway.runStreaming(
