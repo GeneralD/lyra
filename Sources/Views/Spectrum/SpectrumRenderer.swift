@@ -14,6 +14,10 @@ import SwiftUI
 struct SpectrumRenderer {
     @Dependency(\.swiftUIResolver) private var resolver
     private let geometry = SpectrumGeometry()
+    /// How finely the `level` direction resolves a bar's color: levels round to
+    /// the nearest 1/64, at most 1/128 off, so bars of nearly the same height
+    /// share one fill (#375).
+    private let levelColorSteps = 64
 
     init() {}
 
@@ -22,6 +26,9 @@ struct SpectrumRenderer {
     func draw(
         _ context: inout GraphicsContext, size: CGSize, heights: [Float], style: SpectrumStyle
     ) {
+        // `@Dependency` looks the resolver up on every access; read it once per
+        // frame instead of once per bar (#375).
+        let resolver = self.resolver
         if let background = style.backgroundColor {
             context.fill(
                 Path(CGRect(origin: .zero, size: size)),
@@ -39,16 +46,17 @@ struct SpectrumRenderer {
         // Master bar opacity multiplies with each colour's own alpha and is
         // applied after the background fill so the two stay independent.
         context.opacity = style.barOpacity
-        fill(&context, bars: bars, size: size, style: style)
+        fill(&context, bars: bars, size: size, style: style, resolver: resolver)
     }
 
     /// Paints the bars per the gradient direction. A solid `bar_color` (or a
     /// gradient of one color) is a flat fill regardless of direction; a real
     /// gradient runs horizontally (`frequency`), vertically over the whole
     /// bar area VU-style (`amplitude`), or picks one flat color per bar from
-    /// its height (`level`).
+    /// its height (`level`), filling the bars that share a color together.
     private func fill(
-        _ context: inout GraphicsContext, bars: [SpectrumBar], size: CGSize, style: SpectrumStyle
+        _ context: inout GraphicsContext, bars: [SpectrumBar], size: CGSize, style: SpectrumStyle,
+        resolver: any SwiftUIResolver
     ) {
         guard case .gradient(let colors) = style.barColor, colors.count > 1 else {
             context.fill(
@@ -57,10 +65,10 @@ struct SpectrumRenderer {
         }
         switch style.gradientDirection {
         case .level:
-            for bar in bars {
+            for group in geometry.levelGroups(bars, steps: levelColorSteps) {
                 context.fill(
-                    geometry.barsPath([bar]),
-                    with: .color(resolver.color(from: style.barColor, at: Double(bar.level))))
+                    geometry.barsPath(group.bars),
+                    with: .color(resolver.color(from: style.barColor, at: group.level)))
             }
         case .frequency, .amplitude:
             let (start, end) = geometry.gradientEnds(
