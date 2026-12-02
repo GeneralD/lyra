@@ -35,8 +35,9 @@ with the lock race or the service lifecycle by hand.
 - If both instances *do* run (e.g. with separate lock dirs), **both draw the
   overlay**. Z-order becomes ambiguous — you cannot tell which build you are
   looking at — and `check-overlay.swift` (matches `kCGWindowOwnerName == "lyra"`)
-  reports multiple windows. Verification becomes meaningless. Exclusivity is
-  required, not coexistence.
+  reports multiple windows (a `WARN` line, then one verdict per window; `--pid`
+  picks one). Verification becomes meaningless. Exclusivity is required, not
+  coexistence.
 - Only `brew services stop lyra` (which boots the launchd job out, like
   `launchctl bootout gui/$UID/sh.brew.lyra`) keeps it down. General
   principle: **a KeepAlive launchd job must be booted out, not just killed.**
@@ -71,6 +72,40 @@ swift build && .build/debug/lyra daemon
 #    (now unambiguous — only the debug instance is running):
 swift .claude/scripts/check-overlay.swift
 ```
+
+What `check-overlay.swift` checks, per lyra window (#377, #407):
+
+1. **Structure** (no permission needed): the window is on screen, its alpha is
+   above 0, its bounds equal one display's, its layer is the desktop window
+   level + 1 (where `AppWindow` puts it), and its sharing state is not "none".
+2. **Permission**: `CGPreflightScreenCaptureAccess()`, which never prompts. It
+   asks about whatever runs the script (the terminal, Claude Code, ssh), not
+   about lyra. Without it the pixels are not checked, so a missing permission
+   is never reported as a blank window.
+3. **Pixels**: `screencapture -x -o -l<windowID>` twice, `--interval` seconds
+   apart (default 1.5), into a temporary directory that is removed afterwards.
+   Only the centre is sampled (the region #373 used), shrunk to a small grid.
+   Black and unchanged is blank; lit but unchanged is frozen; changed is alive,
+   however dark the scene.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every lyra window passed |
+| 1 | Bad arguments or an unexpected error |
+| 2 | No lyra window (for `--pid`, none of that process) |
+| 3 | Structure: off screen, alpha 0, bounds match no display, wrong layer, or not capturable |
+| 4 | Blank: the centre is black and did not change |
+| 5 | Frozen: the centre did not change. Expected while the occlusion pause (#355), system sleep or a dimmed display holds the wallpaper |
+| 6 | No Screen Recording permission for the app running the script; structure was fine |
+| 7 | `screencapture` failed |
+| 8 | Transparent: no wallpaper layer is attached. Expected when the config sets no wallpaper; rerun with `--no-wallpaper`, which checks the structure only |
+
+With several windows the first failing one decides the exit code. Options:
+`--pid <pid>`, `--no-wallpaper`, `--no-liveness` (one capture, no frozen
+check), `--interval <seconds>`. `--classify <first.png> [<second.png>]` runs
+the pixel verdict on saved images, to try the thresholds without a broken
+daemon. Never keep or post a capture: it shows the wallpaper, the lyrics and
+the track.
 
 ### After verification — stop and restore
 

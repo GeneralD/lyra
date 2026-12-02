@@ -37,7 +37,7 @@ make format
 make benchmark
 lyra benchmark
 lyra benchmark -d 30 --json
-swift .claude/scripts/check-overlay.swift
+swift .claude/scripts/check-overlay.swift   # exit codes: .claude/rules/dev-verification.md
 ```
 
 A stalled or timed-out CI `test` job leaves a `test-process-samples-attempt-N` artifact
