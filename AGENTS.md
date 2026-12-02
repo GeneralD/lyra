@@ -317,11 +317,12 @@ Shared conventions:
   `TASK_MEGA_YIELD_COUNT=0` (`BenchmarkHandlerTests` `RunTests`); a sync
   bridge that blocks its caller in `semaphore.wait()` is called on a `Thread`
   of its own and awaited through a continuation (`runSync` in
-  `AsyncRunnableCommandTests`); and `runStreaming`'s reader blocks a pool
-  thread in `read(2)` until releasing the stream terminates the child, so a
-  test releases it right after the line it needs, and its child `exec`s the
-  sleep so the pid it prints is the pipe's writer, which the test checks is
-  gone (`DarwinGatewayRunStreamingTests`; #401 tracks the product side).
+  `AsyncRunnableCommandTests`); and `runStreaming`'s reader blocked a pool
+  thread in `read(2)` until releasing the stream terminated the child (since
+  #401 it reads off the pool through a `readabilityHandler`), so a test
+  releases it right after the line it needs, and its child `exec`s the sleep
+  so the pid it prints is the pipe's writer, which the test checks is gone
+  (`DarwinGatewayRunStreamingTests`).
 - An injected clock reaches only what is created inside the test's
   `withDependencies` scope: `@Dependency` captures its values at init, and a
   `.receive(on:)` sink runs outside the scope. A subject that builds an
