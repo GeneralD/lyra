@@ -1,6 +1,7 @@
 import Dependencies
 import Domain
 import Foundation
+import TestSupport
 import Testing
 
 @testable import BenchmarkHandler
@@ -49,13 +50,22 @@ private final class MockGateway: ProcessGateway, @unchecked Sendable {
     }
 }
 
+/// A handler whose `.cpuSpike` workers park until the scenario ends them instead of each
+/// spinning a core (#386). Real rounds fill every cooperative thread, and the sleep that ends
+/// the scenario then waits behind them on `ImmediateClock`'s `.background` hops — which
+/// stalled every clock-driven test in the process on a 3-core CI runner. Call it inside
+/// `withDependencies`, like `BenchmarkHandlerImpl()`.
+private func parkedSpikeHandler() -> BenchmarkHandlerImpl {
+    BenchmarkHandlerImpl(spikeWorkerCount: 2) { await suspendUntilCancelled() }
+}
+
 private let baseline = ResourceSnapshot(cpuUser: 1.0, cpuSystem: 0.5, peakRSS: 1000, currentRSS: 800)
 private let afterIdle = ResourceSnapshot(cpuUser: 1.01, cpuSystem: 0.51, peakRSS: 1000, currentRSS: 810)
 private let afterSpike = ResourceSnapshot(cpuUser: 5.0, cpuSystem: 1.0, peakRSS: 1200, currentRSS: 900)
 
 // MARK: - measure() tests
 
-@Suite("BenchmarkHandlerImpl measure()")
+@Suite("BenchmarkHandlerImpl measure()", .timeLimit(.minutes(1)))
 struct MeasureTests {
     @Test("returns correct CPU delta between baseline and final snapshot")
     func cpuDelta() async throws {
@@ -81,7 +91,7 @@ struct MeasureTests {
             $0.continuousClock = ImmediateClock()
             $0.processGateway = gateway
         } operation: {
-            await BenchmarkHandlerImpl().measure(scenarios: [], duration: 1)
+            await parkedSpikeHandler().measure(scenarios: [], duration: 1)
         }
 
         #expect(entries.count == BenchmarkScenario.allCases.count)
@@ -94,18 +104,50 @@ struct MeasureTests {
             $0.continuousClock = ImmediateClock()
             $0.processGateway = gateway
         } operation: {
-            await BenchmarkHandlerImpl().measure(scenarios: [.cpuSpike], duration: 1)
+            await parkedSpikeHandler().measure(scenarios: [.cpuSpike], duration: 1)
         }
 
         let entry = try #require(entries.first)
         #expect(entry.peakRSSBytes == afterSpike.peakRSS)
         #expect(entry.currentRSSBytes == afterSpike.currentRSS)
     }
+
+    @Test("cpuSpike keeps every worker in its round until the duration ends, then stops them all")
+    func spikeWorkersRunForTheDuration() async {
+        let rounds = Collector<Void>()
+        let clock = RecordingClock(TestClock())
+        let gateway = MockGateway(snapshots: [baseline, afterSpike])
+        let handler = withDependencies {
+            $0.continuousClock = clock
+            $0.processGateway = gateway
+        } operation: {
+            BenchmarkHandlerImpl(spikeWorkerCount: 3) {
+                rounds.append(())
+                await suspendUntilCancelled()
+            }
+        }
+
+        async let entries = handler.measure(scenarios: [.cpuSpike], duration: 1)
+        // Every worker is inside its round and the scenario's own sleep is on the clock, so
+        // the advance is what ends the scenario — not a race with workers still starting.
+        await rounds.waitForCount(3)
+        #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
+        await clock.base.advance(by: clock.elapsing(.seconds(1)))
+
+        #expect(await entries.map(\.scenario) == [.cpuSpike])
+        // One round per worker: the cancel that ended each round also ended its loop.
+        #expect(rounds.count == 3)
+    }
+
+    @Test("a live cpuSpike round returns on its own, so a worker sees its cancellation between rounds")
+    func liveSpikeRoundReturns() async {
+        await cpuSpikeRound()
+    }
 }
 
 // MARK: - run() stream tests
 
-@Suite("BenchmarkHandlerImpl run()")
+@Suite("BenchmarkHandlerImpl run()", .timeLimit(.minutes(1)))
 struct RunTests {
     @Test("emits header first")
     func headerFirst() async {
@@ -139,7 +181,7 @@ struct RunTests {
             $0.continuousClock = ImmediateClock()
             $0.processGateway = gateway
         } operation: {
-            for await case .completed in BenchmarkHandlerImpl().run(scenarios: [.idle, .cpuSpike], duration: 1) {
+            for await case .completed in parkedSpikeHandler().run(scenarios: [.idle, .cpuSpike], duration: 1) {
                 completedCount += 1
             }
         }

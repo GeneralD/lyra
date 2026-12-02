@@ -765,6 +765,7 @@ let package = Package(
             dependencies: [
                 "BenchmarkHandler",
                 "Domain",
+                "TestSupport",
                 .product(name: "Dependencies", package: "swift-dependencies"),
             ]
         ),
