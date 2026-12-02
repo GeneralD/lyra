@@ -290,6 +290,18 @@ Shared conventions:
   must really suspend resumes a continuation from a GCD queue — and a thread
   blocked on `semaphore.wait()` is beyond any in-process time limit, so the
   CI test job's `timeout-minutes` is the bound there.
+- Nothing a test runs spins: a `Task.yield()` loop never parks, and
+  `processorCount` of them fill the cooperative pool while the sleep that
+  would stop them waits on `Task.megaYield`'s `.background` hops — every
+  clock-driven test in the process stalled for minutes on CI (#386).
+  `FakeProcessGateway.hang` parks on `suspendUntilCancelled()`, and tests
+  fill `.cpuSpike`'s seam (`BenchmarkHandlerImpl(spikeWorkerCount:spikeRound:)`)
+  with a parked round.
+- An injected clock reaches only what is created inside the test's
+  `withDependencies` scope: `@Dependency` captures its values at init, and a
+  `.receive(on:)` sink runs outside the scope. A subject that builds an
+  object there (`DecodeEffectState` in `HeaderPresenter` / `LyricsPresenter`)
+  builds it inside `withDependencies(from: self)` (#386).
 - Do not use `setenv` in tests. Inject config paths or environment-derived
   values through constructors or dependencies.
 - UI tests must select fixture graphs during app bootstrap in `AppDelegate`

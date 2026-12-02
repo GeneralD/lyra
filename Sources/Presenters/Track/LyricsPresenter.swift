@@ -213,7 +213,9 @@ extension LyricsPresenter {
 
         stopEffects()
         lyricEffects = texts.enumerated().map { index, _ in
-            let effect = DecodeEffectState(config: decodeConfig)
+            // Built from the `.receive(on:)` sink, outside any `withDependencies` scope: take
+            // the presenter's own dependencies, not the process defaults (#386).
+            let effect = withDependencies(from: self) { DecodeEffectState(config: decodeConfig) }
             effect.onUpdate = { [weak self] displayText in
                 guard let self, index < displayLyricLines.count else { return }
                 displayLyricLines[index] = displayText

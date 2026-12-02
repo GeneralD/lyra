@@ -1,4 +1,5 @@
 import Domain
+import TestSupport
 
 struct FakeLaunchError: Error {}
 
@@ -36,15 +37,14 @@ final class FakeProcessGateway: ProcessGateway, @unchecked Sendable {
         case .throwsLaunchError:
             throw FakeLaunchError()
         case .hang:
-            try await withTaskCancellationHandler {
-                while true {
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-            } onCancel: {
+            // Parks instead of spinning on `Task.yield()` (#386): a spin holds a cooperative
+            // thread busy while the executor's timeout waits on `ImmediateClock`'s
+            // `.background` hops, which a busy pool starves.
+            guard await suspendUntilCancelled() else {
+                // The executor never cancelled: a result no timeout test accepts.
+                return (status: 0, stdout: "", stderr: "")
             }
-            // Unreachable — the loop only exits by throwing on cancellation.
-            return (status: 0, stdout: "", stderr: "")
+            throw CancellationError()
         }
     }
 

@@ -97,6 +97,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 #expect(presenter.titleStyle.fontSize == 24)
                 #expect(presenter.titleStyle.fontWeight == "heavy")
@@ -115,6 +116,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 #expect(presenter.artworkSize == 128)
                 #expect(presenter.artworkOpacity == 0.5)
@@ -138,6 +140,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(update)
                 await settle(presenter.$titlePhase) { $0 == .revealed }
@@ -163,6 +166,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 // First send a valid track and wait for decode to complete
                 subject.send(TrackUpdate(title: "Song", artist: "Artist"))
@@ -200,6 +204,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(TrackUpdate(title: "Song", artist: "Artist"))
                 await settle(presenter.$titlePhase) { $0 == .revealing }
@@ -243,8 +248,10 @@ struct HeaderPresenterTests {
             let subject = PassthroughSubject<TrackUpdate, Never>()
             // An injected TestClock drives the indefinite scramble loop deterministically:
             // the synchronous first frame renders immediately, then advancing the clock
-            // runs further frames without any real-time wait.
-            let clock = TestClock()
+            // runs further frames without any real-time wait. The recording shows when each
+            // frame's sleep has been requested, so the clock is advanced only past sleeps
+            // that are on record.
+            let clock = RecordingClock(TestClock())
 
             await withDependencies {
                 $0.trackInteractor = Self.makeStub(subject)
@@ -252,6 +259,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(
                     TrackUpdate(title: "Song", artist: "Artist", lyricsState: .loading, aiResolving: true))
@@ -264,13 +272,37 @@ struct HeaderPresenterTests {
                 #expect(presenter.displayTitle != " ")
                 #expect(presenter.displayArtist != " ")
 
-                // Sustained: advancing the clock through several scramble frames must keep
-                // the loop scrambling in the processing color — it never auto-settles.
-                await clock.advance(by: .milliseconds(300))
+                // Sustained: once the title's and the artist's frame sleeps are on record,
+                // running them out must arm the next frame of each — the loop keeps scrambling
+                // in the processing color and never auto-settles. The first frame is drawn
+                // synchronously, so only the re-armed sleeps prove the loop went on.
+                #expect(await clock.waitForSleeps(of: .milliseconds(50), count: 2))
+                await clock.base.advance(by: clock.elapsing(.milliseconds(50)))
+                #expect(await clock.waitForSleeps(of: .milliseconds(50), count: 4))
                 #expect(presenter.titlePhase == .revealing)
                 #expect(presenter.titleColor == Self.processing)
+            }
+        }
 
-                presenter.stop()
+        @MainActor
+        @Test("the scramble runs on the presenter's own clock (#386)")
+        func scrambleUsesPresenterClock() async {
+            let subject = PassthroughSubject<TrackUpdate, Never>()
+            let clock = RecordingClock(TestClock())
+
+            await withDependencies {
+                $0.trackInteractor = Self.makeStub(subject)
+                $0.continuousClock = clock
+            } operation: {
+                let presenter = HeaderPresenter()
+                presenter.start()
+                defer { presenter.stop() }
+
+                // The effects are built in the `.receive(on:)` sink, outside this scope; the
+                // title's and the artist's scramble frames still land on the clock injected here.
+                subject.send(
+                    TrackUpdate(title: "Song", artist: "Artist", lyricsState: .loading, aiResolving: true))
+                #expect(await clock.waitForSleeps(of: .milliseconds(50), count: 2))
             }
         }
 
@@ -285,6 +317,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(
                     TrackUpdate(title: "Song", artist: "Artist", lyricsState: .loading, aiResolving: true))
@@ -313,6 +346,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(TrackUpdate(title: "Song", artist: "Artist", lyricsState: .resolved))
                 await settle(presenter.$titlePhase) { $0 == .revealed }
@@ -395,6 +429,7 @@ struct HeaderPresenterTests {
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 #expect(presenter.titleStyle.fontSize == 18)
                 #expect(presenter.artworkSize == 96)
@@ -432,9 +467,13 @@ struct HeaderPresenterTests {
                 $0.trackInteractor = trackStub
                 $0.configInteractor = StubConfigInteractor(
                     appStyleChanges: appStyleChanges.eraseToAnyPublisher())
+                // The scramble's frames are not what this test reads: a clock nobody advances
+                // keeps them parked instead of running on the unimplemented default.
+                $0.continuousClock = TestClock()
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 subject.send(
                     TrackUpdate(title: "Song", artist: "Artist", lyricsState: .loading, aiResolving: true))
@@ -481,11 +520,12 @@ struct HeaderPresenterTests {
                 $0.trackInteractor = trackStub
                 $0.configInteractor = StubConfigInteractor(
                     appStyleChanges: appStyleChanges.eraseToAnyPublisher())
-                $0.continuousClock = ImmediateClock()
+                $0.continuousClock = TestClock()
                 $0.randomSource = AlwaysZeroRandomSource()
             } operation: {
                 let presenter = HeaderPresenter()
                 presenter.start()
+                defer { presenter.stop() }
 
                 // charsets = [.symbols] → pool[0] == "†" → placeholderLength 2 → "††".
                 subject.send(
@@ -507,8 +547,6 @@ struct HeaderPresenterTests {
                 await settle(presenter.$displayTitle) { $0 == "ΑΑ" }
 
                 #expect(presenter.displayTitle == "ΑΑ")
-
-                presenter.stop()
             }
         }
     }

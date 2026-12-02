@@ -3,10 +3,34 @@ import Domain
 import Foundation
 
 public struct BenchmarkHandlerImpl {
-    public init() {}
+    /// How many workers `.cpuSpike` keeps busy at once.
+    private let spikeWorkerCount: Int
+    /// One round of a `.cpuSpike` worker's work. A worker repeats it until the scenario's
+    /// duration ends and cancels it, so a round must return on its own.
+    private let spikeRound: @Sendable () async -> Void
 
     @Dependency(\.continuousClock) private var clock
     @Dependency(\.processGateway) private var gateway
+
+    public init() {
+        self.init(spikeWorkerCount: ProcessInfo.processInfo.processorCount, spikeRound: cpuSpikeRound)
+    }
+
+    /// Tests pass a round that parks until cancelled instead of burning a core (#386): with a
+    /// real round, `processorCount` workers fill every cooperative thread, and the sleep that
+    /// ends the scenario waits behind them on `ImmediateClock`'s `.background` hops — on a
+    /// 3-core CI runner that stalled every clock-driven test in the process for minutes.
+    init(spikeWorkerCount: Int, spikeRound: @escaping @Sendable () async -> Void) {
+        self.spikeWorkerCount = spikeWorkerCount
+        self.spikeRound = spikeRound
+    }
+}
+
+/// The live `.cpuSpike` round: real arithmetic, then a yield so the worker sees its
+/// cancellation between rounds.
+func cpuSpikeRound() async {
+    _ = (0..<1000).reduce(0.0) { acc, i in acc + sin(Double(i)) }
+    await Task.yield()
 }
 
 extension BenchmarkHandlerImpl: BenchmarkHandler {
@@ -99,11 +123,10 @@ extension BenchmarkHandlerImpl {
                 group.addTask { [clock] in
                     try? await clock.sleep(for: .seconds(duration))
                 }
-                for _ in 0..<ProcessInfo.processInfo.processorCount {
-                    group.addTask {
+                for _ in 0..<spikeWorkerCount {
+                    group.addTask { [spikeRound] in
                         while !Task.isCancelled {
-                            _ = (0..<1000).reduce(0.0) { acc, i in acc + sin(Double(i)) }
-                            await Task.yield()
+                            await spikeRound()
                         }
                     }
                 }
