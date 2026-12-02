@@ -160,10 +160,10 @@ func coverDigest(of data: Data) -> String {
     SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
 }
 
-/// `JSONSerialization` leaves U+0085, U+2028 and U+2029 unescaped, and the
-/// daemon's line reader splits on them too, so a title holding one would cut
-/// every frame into pieces. They occur only inside JSON strings, so escaping
-/// them keeps the line valid JSON.
+/// `JSONSerialization` leaves U+0085, U+2028 and U+2029 unescaped, and a line
+/// reader that splits on them (the daemon's did until #401) would cut every
+/// frame holding one in a title into pieces. They occur only inside JSON
+/// strings, so escaping them keeps the line valid JSON for any reader.
 func lineSafe(_ json: String) -> String {
     [("\u{85}", "\\u0085"), ("\u{2028}", "\\u2028"), ("\u{2029}", "\\u2029")]
         .reduce(json) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
