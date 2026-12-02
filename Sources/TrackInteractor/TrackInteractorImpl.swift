@@ -2,7 +2,6 @@ import Combine
 import Dependencies
 import Domain
 import Foundation
-import os
 
 /// Implementation of the `TrackInteractor` that manages the reactive track and artwork pipeline.
 ///
@@ -154,28 +153,12 @@ public final class TrackInteractorImpl: @unchecked Sendable {
     /// it first (the enclosing `switchToLatest` cancels this task). Runs on the
     /// injected clock so tests advance it deterministically.
     private func clearedAfterGrace() -> AnyPublisher<NowPlaying?, Never> {
-        let subject = PassthroughSubject<NowPlaying?, Never>()
-        nonisolated(unsafe) let unsafeSubject = subject
         let clock = self.clock
-        let taskLock = OSAllocatedUnfairLock(initialState: Task<Void, Never>?.none)
-        return subject.handleEvents(
-            receiveSubscription: { _ in
-                taskLock.withLock { task in
-                    task = Task { @Sendable in
-                        try? await clock.sleep(for: Self.clearGrace)
-                        guard !Task.isCancelled else { return }
-                        unsafeSubject.send(nil)
-                        unsafeSubject.send(completion: .finished)
-                    }
-                }
-            },
-            receiveCancel: {
-                taskLock.withLock { task in
-                    task?.cancel()
-                    task = nil
-                }
-            }
-        )
+        return TaskPublisher { emitter in
+            try? await clock.sleep(for: Self.clearGrace)
+            guard !Task.isCancelled else { return }
+            await emitter.send(nil)
+        }
         .eraseToAnyPublisher()
     }
 
@@ -218,17 +201,11 @@ extension TrackInteractorImpl: TrackInteractor {
 extension TrackInteractorImpl {
     private var nowPlayingPublisher: AnyPublisher<NowPlaying?, Never> {
         let playback = playbackService
-        return Deferred {
-            let pub = PassthroughSubject<NowPlaying?, Never>()
-            nonisolated(unsafe) let unsafePub = pub
-            let task = Task { @Sendable in
-                for await info in playback.observeNowPlaying() {
-                    guard !Task.isCancelled else { break }
-                    unsafePub.send(info)
-                }
-                unsafePub.send(completion: .finished)
+        return TaskPublisher { emitter in
+            for await info in playback.observeNowPlaying() {
+                guard !Task.isCancelled else { return }
+                await emitter.send(info)
             }
-            return pub.handleEvents(receiveCancel: { task.cancel() })
         }
         .eraseToAnyPublisher()
     }
@@ -252,93 +229,61 @@ extension TrackInteractorImpl {
 
         return Just(loading)
             .append(
-                Deferred {
-                    let subject = PassthroughSubject<TrackUpdate, Never>()
-                    nonisolated(unsafe) let unsafeSubject = subject
-                    let taskLock = OSAllocatedUnfairLock(initialState: Task<Void, Never>?.none)
-                    return subject.handleEvents(
-                        receiveSubscription: { _ in
-                            taskLock.withLock { task in
-                                task = Task { @Sendable in
-                                    try? await clock.sleep(for: .milliseconds(300))
-                                    guard !Task.isCancelled else {
-                                        unsafeSubject.send(completion: .finished)
-                                        return
-                                    }
+                TaskPublisher { emitter in
+                    try? await clock.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled else { return }
 
-                                    // AI cache miss with an endpoint configured means
-                                    // `resolveCandidates` will make a live API call — signal the
-                                    // header to show its processing indicator for the round-trip (#57).
-                                    if aiConfigured,
-                                        await metadata.isAIMetadataCached(track: rawTrack) == false
-                                    {
-                                        guard !Task.isCancelled else {
-                                            unsafeSubject.send(completion: .finished)
-                                            return
-                                        }
-                                        unsafeSubject.send(
-                                            TrackUpdate(
-                                                title: title,
-                                                artist: artist,
-                                                lyricsState: .loading,
-                                                aiResolving: true
-                                            ))
-                                    }
+                    // AI cache miss with an endpoint configured means
+                    // `resolveCandidates` will make a live API call — signal the
+                    // header to show its processing indicator for the round-trip (#57).
+                    if aiConfigured, await metadata.isAIMetadataCached(track: rawTrack) == false {
+                        guard !Task.isCancelled else { return }
+                        await emitter.send(
+                            TrackUpdate(
+                                title: title,
+                                artist: artist,
+                                lyricsState: .loading,
+                                aiResolving: true
+                            ))
+                    }
 
-                                    let candidates = await metadata.resolveCandidates(track: rawTrack)
-                                    guard !Task.isCancelled else {
-                                        unsafeSubject.send(completion: .finished)
-                                        return
-                                    }
+                    let candidates = await metadata.resolveCandidates(track: rawTrack)
+                    guard !Task.isCancelled else { return }
 
-                                    let resolvedTitle = candidates.first?.title ?? title
-                                    let resolvedArtist =
-                                        candidates.first.map(\.artist).flatMap { $0.isEmpty ? nil : $0 }
-                                        ?? artist
+                    let resolvedTitle = candidates.first?.title ?? title
+                    let resolvedArtist =
+                        candidates.first.map(\.artist).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? artist
 
-                                    unsafeSubject.send(
-                                        TrackUpdate(
-                                            title: resolvedTitle,
-                                            artist: resolvedArtist,
-                                            lyricsState: .loading
-                                        ))
+                    await emitter.send(
+                        TrackUpdate(
+                            title: resolvedTitle,
+                            artist: resolvedArtist,
+                            lyricsState: .loading
+                        ))
 
-                                    // Always go through the candidates path, matching
-                                    // `TrackHandlerImpl.infoWithLyrics`. Only that path
-                                    // validates before caching and re-validates on read;
-                                    // the single-track entry point does neither, so an
-                                    // empty-candidates fallback into it could store a
-                                    // loosely-matched LRCLIB row that then poisons every
-                                    // later play (#326).
-                                    let result = await lyrics.fetchLyrics(
-                                        candidates: candidates.isEmpty ? [rawTrack] : candidates)
-                                    guard !Task.isCancelled else {
-                                        unsafeSubject.send(completion: .finished)
-                                        return
-                                    }
+                    // Always go through the candidates path, matching
+                    // `TrackHandlerImpl.infoWithLyrics`. Only that path
+                    // validates before caching and re-validates on read;
+                    // the single-track entry point does neither, so an
+                    // empty-candidates fallback into it could store a
+                    // loosely-matched LRCLIB row that then poisons every
+                    // later play (#326).
+                    let result = await lyrics.fetchLyrics(
+                        candidates: candidates.isEmpty ? [rawTrack] : candidates)
+                    guard !Task.isCancelled else { return }
 
-                                    let finalTitle = result.trackName.flatMap { $0.isEmpty ? nil : $0 } ?? title
-                                    let finalArtist = result.artistName.flatMap { $0.isEmpty ? nil : $0 } ?? artist
-                                    let content = lyrics.parseLyricsContent(from: result)
+                    let finalTitle = result.trackName.flatMap { $0.isEmpty ? nil : $0 } ?? title
+                    let finalArtist = result.artistName.flatMap { $0.isEmpty ? nil : $0 } ?? artist
+                    let content = lyrics.parseLyricsContent(from: result)
 
-                                    unsafeSubject.send(
-                                        TrackUpdate(
-                                            title: finalTitle,
-                                            artist: finalArtist,
-                                            lyrics: content,
-                                            lyricsState: content != nil ? .resolved : .notFound
-                                        ))
-                                    unsafeSubject.send(completion: .finished)
-                                }
-                            }
-                        },
-                        receiveCancel: {
-                            taskLock.withLock { task in
-                                task?.cancel()
-                                task = nil
-                            }
-                        }
-                    )
+                    await emitter.send(
+                        TrackUpdate(
+                            title: finalTitle,
+                            artist: finalArtist,
+                            lyrics: content,
+                            lyricsState: content != nil ? .resolved : .notFound
+                        ))
                 }
             )
             .eraseToAnyPublisher()
