@@ -56,13 +56,16 @@ private func nowPlaying(title: String?, artist: String?) -> NowPlaying {
 struct TrackInteractorFallbackDisplayTests {
     @Test("falls back to raw title/artist, not the unvalidated candidate guess, when lyrics are not found")
     func fallsBackToRawWhenLyricsNotFound() async {
-        let playback = PullRecordingPlaybackUseCase()
+        // The source starts on the track instead of `nil`: a `nil` start arms the clear's
+        // grace, the `ImmediateClock` runs it out at once, and an `.idle` landing ahead of the
+        // track would shift the three updates counted here (#392).
+        let playback = PullRecordingPlaybackUseCase(
+            current: nowPlaying(title: "Raw Title", artist: "Raw Artist"))
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<TrackUpdate>()
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        playback.send(nowPlaying(title: "Raw Title", artist: "Raw Artist"))
         await collector.waitForCount(3)
 
         let final = collector.values.last

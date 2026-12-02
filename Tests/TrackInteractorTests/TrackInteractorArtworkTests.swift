@@ -52,20 +52,24 @@ private func nowPlaying(title: String?, artist: String?, artwork: Data?) -> NowP
 
 // MARK: - Tests
 
+/// Each test starts the source on its first track (`PullRecordingPlaybackUseCase(current:)`)
+/// rather than sending it after subscribing. A source that starts on `nil` arms the clear's
+/// grace, the `ImmediateClock` runs it out at once, and the clear's `nil` could then reach the
+/// collector ahead of the track (#392). The clear itself, artwork included, is tested on a
+/// `TestClock` in `TrackInteractorClearTests`.
 @Suite("TrackInteractor artwork stream", .serialized, .timeLimit(.minutes(1)))
 struct TrackInteractorArtworkTests {
 
     @Test("artwork emits when artworkData changes within the same track (regression: #249)")
     func artworkEmitsOnDelayedArtwork() async {
-        let playback = PullRecordingPlaybackUseCase()
+        let realArt = Data([0xFF, 0xD8, 0xFF])
+        let playback = PullRecordingPlaybackUseCase(
+            current: nowPlaying(title: "Song", artist: "Artist", artwork: nil))
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<Data?>()
         let cancellable = interactor.artwork.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        let realArt = Data([0xFF, 0xD8, 0xFF])
-
-        playback.send(nowPlaying(title: "Song", artist: "Artist", artwork: nil))
         await collector.waitForCount(1)
         #expect(collector.values == [nil])
 
@@ -76,16 +80,15 @@ struct TrackInteractorArtworkTests {
 
     @Test("artwork emits anew when title changes")
     func artworkEmitsOnTitleChange() async {
-        let playback = PullRecordingPlaybackUseCase()
+        let artA = Data([0x01])
+        let artB = Data([0x02])
+        let playback = PullRecordingPlaybackUseCase(
+            current: nowPlaying(title: "Song A", artist: "Artist", artwork: artA))
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<Data?>()
         let cancellable = interactor.artwork.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        let artA = Data([0x01])
-        let artB = Data([0x02])
-
-        playback.send(nowPlaying(title: "Song A", artist: "Artist", artwork: artA))
         await collector.waitForCount(1)
 
         playback.send(nowPlaying(title: "Song B", artist: "Artist", artwork: artB))
@@ -96,16 +99,15 @@ struct TrackInteractorArtworkTests {
 
     @Test("artwork emits anew when artist changes")
     func artworkEmitsOnArtistChange() async {
-        let playback = PullRecordingPlaybackUseCase()
+        let artA = Data([0x01])
+        let artB = Data([0x02])
+        let playback = PullRecordingPlaybackUseCase(
+            current: nowPlaying(title: "Song", artist: "Artist A", artwork: artA))
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<Data?>()
         let cancellable = interactor.artwork.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        let artA = Data([0x01])
-        let artB = Data([0x02])
-
-        playback.send(nowPlaying(title: "Song", artist: "Artist A", artwork: artA))
         await collector.waitForCount(1)
 
         playback.send(nowPlaying(title: "Song", artist: "Artist B", artwork: artB))
@@ -116,16 +118,15 @@ struct TrackInteractorArtworkTests {
 
     @Test("artwork keeps the last known artwork when a same-track event carries none (regression: #265)")
     func artworkSticksThroughSameTrackNilEvent() async {
-        let playback = PullRecordingPlaybackUseCase()
+        let realArt = Data([0xFF, 0xD8, 0xFF])
+        let nextArt = Data([0x01])
+        let playback = PullRecordingPlaybackUseCase(
+            current: nowPlaying(title: "Song", artist: "Artist", artwork: realArt))
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<Data?>()
         let cancellable = interactor.artwork.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        let realArt = Data([0xFF, 0xD8, 0xFF])
-        let nextArt = Data([0x01])
-
-        playback.send(nowPlaying(title: "Song", artist: "Artist", artwork: realArt))
         await collector.waitForCount(1)
         #expect(collector.values == [realArt])
 
@@ -142,15 +143,14 @@ struct TrackInteractorArtworkTests {
 
     @Test("artwork does not stick across unknown (nil-title) tracks")
     func artworkDoesNotStickAcrossNilTitleTracks() async {
-        let playback = PullRecordingPlaybackUseCase()
+        let realArt = Data([0xFF, 0xD8, 0xFF])
+        let playback = PullRecordingPlaybackUseCase(
+            current: nowPlaying(title: nil, artist: nil, artwork: realArt))
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<Data?>()
         let cancellable = interactor.artwork.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        let realArt = Data([0xFF, 0xD8, 0xFF])
-
-        playback.send(nowPlaying(title: nil, artist: nil, artwork: realArt))
         await collector.waitForCount(1)
         #expect(collector.values == [realArt])
 
@@ -163,15 +163,14 @@ struct TrackInteractorArtworkTests {
 
     @Test("artwork clears when the track changes and the new track has none")
     func artworkClearsOnTrackChangeWithoutArtwork() async {
-        let playback = PullRecordingPlaybackUseCase()
+        let realArt = Data([0xFF, 0xD8, 0xFF])
+        let playback = PullRecordingPlaybackUseCase(
+            current: nowPlaying(title: "Song A", artist: "Artist", artwork: realArt))
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<Data?>()
         let cancellable = interactor.artwork.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        let realArt = Data([0xFF, 0xD8, 0xFF])
-
-        playback.send(nowPlaying(title: "Song A", artist: "Artist", artwork: realArt))
         await collector.waitForCount(1)
 
         playback.send(nowPlaying(title: "Song B", artist: "Artist", artwork: nil))

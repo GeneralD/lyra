@@ -3,7 +3,7 @@ import Domain
 import Foundation
 import TestSupport
 
-/// Replays a `CurrentValueSubject` (initial `nil` included) the way the live use case's
+/// Replays a `CurrentValueSubject` (its current value included) the way the live use case's
 /// `AsyncStream` does, and records every time the interactor's consumer loop asks for its
 /// next value. Every `TrackInteractorTests` suite feeds the interactor through it (#392).
 ///
@@ -30,10 +30,20 @@ import TestSupport
 /// ends at the suite's `.timeLimit` (#387). The replay happens inside `sink`, so under the
 /// lock a value sent meanwhile either replaces the replayed one or follows it.
 final class PullRecordingPlaybackUseCase: PlaybackUseCase, @unchecked Sendable {
-    private let subject = CurrentValueSubject<NowPlaying?, Never>(nil)
+    private let subject: CurrentValueSubject<NowPlaying?, Never>
     private let order = NSLock()
     private let yielded = Collector<Void>()
     private let pulls = Collector<Void>()
+
+    /// - Parameter current: what the source is already reporting when the interactor
+    ///   subscribes. The default `nil` is the live use case's start — nothing playing yet —
+    ///   and, being the first `nil` of a run, it arms the clear's grace. An `ImmediateClock`
+    ///   runs that grace out at once, so a suite on one that is not about the start passes
+    ///   its first track here instead: sent after subscribing, the track races that clear,
+    ///   and the clear can land first (#392).
+    init(current: NowPlaying? = nil) {
+        subject = CurrentValueSubject(current)
+    }
 
     func send(_ value: NowPlaying?) {
         order.withLock { subject.send(value) }
