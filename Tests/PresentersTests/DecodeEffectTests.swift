@@ -1,6 +1,7 @@
 import Dependencies
 import Domain
 import Foundation
+import TestSupport
 import Testing
 
 @testable import Presenters
@@ -73,7 +74,7 @@ private struct SequenceRandomSource: RandomSource {
     }
 }
 
-@Suite("DecodeEffectState")
+@Suite("DecodeEffectState", .timeLimit(.minutes(1)))
 struct DecodeEffectStateTests {
     @MainActor
     @Test("set updates displayText immediately")
@@ -191,17 +192,20 @@ struct DecodeEffectStateTests {
     @MainActor
     @Test("startLoading timer randomizes display text on tick")
     func startLoadingTicksRandomize() async {
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
         await withDependencies {
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
             $0.randomSource = SequenceRandomSource(values: Array(0..<1000))
         } operation: {
             let state = DecodeEffectState(config: DecodeEffect(duration: 1.0, charsets: [.latin]))
             state.startLoading(placeholderLength: 6)
             let initial = state.displayText
 
-            await Task.yield()
-            await testClock.advance(by: .milliseconds(50))
+            // Advance once the timer's sleep is on record, then wait for the loop
+            // to arm the next one: by then the tick has redrawn the text (#386).
+            #expect(await clock.waitForSleeps(of: .milliseconds(50), count: 1))
+            await clock.base.advance(by: clock.elapsing(.milliseconds(50)))
+            #expect(await clock.waitForSleeps(of: .milliseconds(50), count: 2))
 
             #expect(state.displayText.count == 6)
             #expect(state.displayText != initial, "timer should have randomized display text")
@@ -315,19 +319,22 @@ struct DecodeEffectStateTests {
     @MainActor
     @Test("stop prevents decode completion callback")
     func stopPreventsCallback() async {
-        let testClock = TestClock()
+        let clock = RecordingClock(TestClock())
         await withDependencies {
-            $0.continuousClock = testClock
+            $0.continuousClock = clock
         } operation: {
             let state = DecodeEffectState(config: DecodeEffect(duration: 1.0, charsets: [.latin]))
             var completed = false
             state.decode(to: "Test") { completed = true }
-
-            await Task.yield()
+            // The decode loop is in its first frame's sleep.
+            #expect(await clock.waitForSleeps(of: .milliseconds(30), count: 1))
 
             state.stop()
-            await testClock.advance(by: .seconds(2))
 
+            // stop() cancelled the loop: its sleep ends cancelled, and a loop that
+            // resumes cancelled returns without completing (#386).
+            #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(30)))
+            #expect(clock.cancelledCount(of: .milliseconds(30)) == 1)
             #expect(!completed)
             #expect(!state.isAnimating)
         }
