@@ -150,11 +150,14 @@ struct TrackInteractorRaceTests {
 
         // The grace reaching the clock proves the nil armed the clear timer, and the nil
         // having been taken in proves that whatever it was going to emit on the way has been
-        // emitted — the two waits that stand in for a yield. The wait is for one more grace
-        // than was on record when the nil went out. The grace that the replayed initial nil
-        // may have armed cannot be that extra one: Track A's arrival has cancelled it, so it
-        // is either on record already or never will be.
+        // emitted — the two waits that stand in for a yield. The grace's task registers its
+        // sleep from a thread of its own, possibly while the loop is still inside the nil's
+        // `send` through the pipeline, so the second wait is its own step. The wait is for one
+        // more grace than was on record when the nil went out. The grace that the replayed
+        // initial nil may have armed cannot be that extra one: Track A's arrival has cancelled
+        // it, so it is either on record already or never will be.
         try await send(nil, arming: grace, via: playback, on: clock)
+        try #require(await playback.waitUntilIngested())
 
         let afterNil = collector.values.dropFirst(countBeforeNil)
         #expect(afterNil.isEmpty, "nil NowPlaying should not emit any TrackUpdate — last track stays visible")

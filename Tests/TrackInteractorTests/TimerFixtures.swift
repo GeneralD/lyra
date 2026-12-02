@@ -28,6 +28,11 @@ typealias RecordedClock = RecordingClock<TestClock<Duration>>
 /// `PassthroughSubject`, which drops what nobody has asked for yet, the value would be lost
 /// whenever the loop feeding the pipeline was held up across that step.
 ///
+/// The sleep is registered from the timer's own task, possibly while the loop is still
+/// inside `value`'s `send` through the pipeline. A test that reads an absence straight after
+/// ("`value` emitted nothing") first waits for `value` to be taken in
+/// (`PullRecordingPlaybackUseCase.waitUntilIngested()`).
+///
 /// Every earlier sleep of `length` must already be on record (`waitForSleep(of:after:)`).
 func send(
     _ value: NowPlaying?, arming length: Duration,
