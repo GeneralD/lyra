@@ -40,6 +40,13 @@ lyra benchmark -d 30 --json
 swift .claude/scripts/check-overlay.swift
 ```
 
+A stalled or timed-out CI `test` job leaves a `test-process-samples-attempt-N` artifact
+(`gh run download <run-id> -n test-process-samples-attempt-N -D "$(mktemp -d)"`; without
+`-D` the files land in the current directory, and "Re-run all jobs" deletes the earlier
+attempt's artifacts, so download first): every 15 s, a `sample` of each test process the
+step started, the step's process list and the runner's busiest processes, plus the
+runner's CPU count, written by `scripts/sample-test-processes.sh` (#398).
+
 ## Project Summary
 
 `lyra` is a macOS desktop lyrics overlay and video wallpaper app.
@@ -293,7 +300,7 @@ Shared conventions:
   test-owned `TaskExecutor` and waiting for its second enqueue; work that
   must really suspend resumes a continuation from a GCD queue — and a thread
   blocked on `semaphore.wait()` is beyond any in-process time limit, so the
-  CI test job's `timeout-minutes` is the bound there.
+  CI test step's `timeout-minutes` is the bound there.
 - Nothing a test runs spins: a `Task.yield()` loop never parks, and
   `processorCount` of them fill the cooperative pool while the sleep that
   would stop them waits on `Task.megaYield`'s `.background` hops — every
