@@ -696,6 +696,7 @@ let package = Package(
             dependencies: [
                 "ProcessExecutor",
                 "Domain",
+                "TestSupport",
                 .product(name: "Dependencies", package: "swift-dependencies"),
             ]
         ),
