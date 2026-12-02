@@ -248,8 +248,10 @@ struct HeaderPresenterTests {
             let subject = PassthroughSubject<TrackUpdate, Never>()
             // An injected TestClock drives the indefinite scramble loop deterministically:
             // the synchronous first frame renders immediately, then advancing the clock
-            // runs further frames without any real-time wait.
-            let clock = TestClock()
+            // runs further frames without any real-time wait. The recording shows when each
+            // frame's sleep has been requested, so the clock is advanced only past sleeps
+            // that are on record.
+            let clock = RecordingClock(TestClock())
 
             await withDependencies {
                 $0.trackInteractor = Self.makeStub(subject)
@@ -270,9 +272,13 @@ struct HeaderPresenterTests {
                 #expect(presenter.displayTitle != " ")
                 #expect(presenter.displayArtist != " ")
 
-                // Sustained: advancing the clock through several scramble frames must keep
-                // the loop scrambling in the processing color — it never auto-settles.
-                await clock.advance(by: .milliseconds(300))
+                // Sustained: once the title's and the artist's frame sleeps are on record,
+                // running them out must arm the next frame of each — the loop keeps scrambling
+                // in the processing color and never auto-settles. The first frame is drawn
+                // synchronously, so only the re-armed sleeps prove the loop went on.
+                #expect(await clock.waitForSleeps(of: .milliseconds(50), count: 2))
+                await clock.base.advance(by: clock.elapsing(.milliseconds(50)))
+                #expect(await clock.waitForSleeps(of: .milliseconds(50), count: 4))
                 #expect(presenter.titlePhase == .revealing)
                 #expect(presenter.titleColor == Self.processing)
             }
