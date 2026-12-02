@@ -26,9 +26,6 @@ struct SpectrumRenderer {
     func draw(
         _ context: inout GraphicsContext, size: CGSize, heights: [Float], style: SpectrumStyle
     ) {
-        // `@Dependency` looks the resolver up on every access; read it once per
-        // frame instead of once per bar (#375).
-        let resolver = self.resolver
         if let background = style.backgroundColor {
             context.fill(
                 Path(CGRect(origin: .zero, size: size)),
@@ -43,6 +40,10 @@ struct SpectrumRenderer {
             cornerRadius: style.barCornerRadius
         )
         guard !bars.isEmpty else { return }
+        // `@Dependency` looks the resolver up on every access; read it once per
+        // frame instead of once per bar (#375), and only once bars is known to
+        // be non-empty so a frame with nothing to draw costs no lookup.
+        let resolver = self.resolver
         // Master bar opacity multiplies with each colour's own alpha and is
         // applied after the background fill so the two stay independent.
         context.opacity = style.barOpacity
