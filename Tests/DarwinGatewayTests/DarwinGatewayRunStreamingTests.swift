@@ -30,6 +30,7 @@ struct DarwinGatewayRunStreamingTests {
             let fields = first.split(separator: " ")
             #expect(fields.first == "ready")
             pid = try #require(fields.last.flatMap { pid_t($0) })
+            #expect(kill(pid, 0) == 0, "the first line must arrive while the child is still running")
         }  // Releasing the stream and its iterator runs onTermination.
 
         #expect(await pollUntil { kill(pid, 0) != 0 })
