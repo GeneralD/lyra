@@ -9,8 +9,7 @@ import Testing
 
 // MARK: - Stubs
 
-// The playback source is `PullRecordingPlaybackUseCase` (`TimerFixtures.swift`), shared with
-// `TrackInteractorClearTests`.
+// The playback source is `PullRecordingPlaybackUseCase`, shared by every suite in this target.
 
 private struct InstantMetadataUseCase: MetadataUseCase, Sendable {
     func resolve(track: Track) async -> Track? { nil }

@@ -9,24 +9,6 @@ import Testing
 
 // MARK: - Stubs
 
-private final class StubPlaybackUseCase: PlaybackUseCase, @unchecked Sendable {
-    let subject = CurrentValueSubject<NowPlaying?, Never>(nil)
-
-    func fetchNowPlaying() async -> NowPlaying? { nil }
-
-    func observeNowPlaying() -> AsyncStream<NowPlaying?> {
-        AsyncStream { continuation in
-            let cancellable = subject.sink(
-                receiveCompletion: { _ in continuation.finish() },
-                receiveValue: { continuation.yield($0) }
-            )
-            continuation.onTermination = { _ in cancellable.cancel() }
-        }
-    }
-
-    func elapsedTime(for np: NowPlaying) -> TimeInterval? { np.rawElapsed }
-}
-
 private struct GuessingMetadataUseCase: MetadataUseCase, Sendable {
     func resolve(track: Track) async -> Track? { Track(title: "Wrong Guess", artist: "Wrong Artist") }
     func resolveCandidates(track: Track) async -> [Track] { [Track(title: "Wrong Guess", artist: "Wrong Artist")] }
@@ -49,7 +31,7 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 
 // MARK: - Helpers
 
-private func makeInteractor(playback: StubPlaybackUseCase) -> TrackInteractorImpl {
+private func makeInteractor(playback: PullRecordingPlaybackUseCase) -> TrackInteractorImpl {
     withDependencies {
         $0.continuousClock = ImmediateClock()
         $0.playbackUseCase = playback
@@ -74,13 +56,13 @@ private func nowPlaying(title: String?, artist: String?) -> NowPlaying {
 struct TrackInteractorFallbackDisplayTests {
     @Test("falls back to raw title/artist, not the unvalidated candidate guess, when lyrics are not found")
     func fallsBackToRawWhenLyricsNotFound() async {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let interactor = makeInteractor(playback: playback)
         let collector = Collector<TrackUpdate>()
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
 
-        playback.subject.send(nowPlaying(title: "Raw Title", artist: "Raw Artist"))
+        playback.send(nowPlaying(title: "Raw Title", artist: "Raw Artist"))
         await collector.waitForCount(3)
 
         let final = collector.values.last

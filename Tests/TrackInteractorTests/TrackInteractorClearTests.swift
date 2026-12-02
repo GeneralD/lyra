@@ -9,8 +9,7 @@ import Testing
 
 // MARK: - Stubs
 
-// The playback source is `PullRecordingPlaybackUseCase` (`TimerFixtures.swift`), shared with
-// `TrackInteractorRaceTests`.
+// The playback source is `PullRecordingPlaybackUseCase`, shared by every suite in this target.
 
 private struct InstantMetadataUseCase: MetadataUseCase, Sendable {
     func resolve(track: Track) async -> Track? { nil }
@@ -70,8 +69,8 @@ private func nowPlaying(
         duration: nil, rawElapsed: nil, playbackRate: playbackRate, timestamp: nil)
 }
 
-/// Sends `track` with its debounce armed — on the clock, and the track taken in
-/// (`send(_:arming:via:on:)`) — then advances over it. The step goes a hair past the deadline
+/// Sends `track` with its debounce armed on the clock (`send(_:arming:via:on:)`), then
+/// advances over it. The step goes a hair past the deadline
 /// (`elapsing`) so a sleep the base clock registers a moment after its request is still run
 /// out.
 private func resolve(

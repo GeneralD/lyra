@@ -9,24 +9,6 @@ import Testing
 
 // MARK: - Stubs
 
-private final class StubPlaybackUseCase: PlaybackUseCase, @unchecked Sendable {
-    let subject = CurrentValueSubject<NowPlaying?, Never>(nil)
-
-    func fetchNowPlaying() async -> NowPlaying? { nil }
-
-    func observeNowPlaying() -> AsyncStream<NowPlaying?> {
-        AsyncStream { continuation in
-            let cancellable = subject.sink(
-                receiveCompletion: { _ in continuation.finish() },
-                receiveValue: { continuation.yield($0) }
-            )
-            continuation.onTermination = { _ in cancellable.cancel() }
-        }
-    }
-
-    func elapsedTime(for np: NowPlaying) -> TimeInterval? { np.rawElapsed }
-}
-
 /// Metadata stub that parks inside the awaited call the first time it is
 /// invoked, so the test can cancel the resolve task while it is provably
 /// suspended there — exercising the `Task.isCancelled` guard that follows
@@ -91,7 +73,7 @@ private struct StubConfigUseCase: ConfigUseCase, Sendable {
 private let aiEndpoint = AIEndpoint(endpoint: "https://api.example.com", model: "gpt-4", apiKey: "sk-test")
 
 private func makeInteractor(
-    playback: StubPlaybackUseCase,
+    playback: PullRecordingPlaybackUseCase,
     metadata: any MetadataUseCase,
     lyrics: any LyricsUseCase,
     aiConfigured: Bool = false
@@ -109,8 +91,8 @@ private func makeInteractor(
     }
 }
 
-private func send(_ playback: StubPlaybackUseCase, title: String) {
-    playback.subject.send(
+private func send(_ playback: PullRecordingPlaybackUseCase, title: String) {
+    playback.send(
         NowPlaying(
             title: title, artist: "Artist", artworkData: nil,
             duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
@@ -129,7 +111,7 @@ struct TrackInteractorCancelGuardTests {
 
     @Test("cancel inside the AI-cache check finishes the stale resolve")
     func cancelInsideCacheCheck() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let metadata = ParkingMetadataUseCase()
         // Track B's resolve re-enters the same stubs — only the cache check
         // may park, or B would stall behind a cancellation that never comes.
@@ -161,7 +143,7 @@ struct TrackInteractorCancelGuardTests {
 
     @Test("cancel inside candidate resolution finishes the stale resolve")
     func cancelInsideResolveCandidates() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let metadata = ParkingMetadataUseCase()
         metadata.parkCacheCheck = false
         let lyrics = ParkingLyricsUseCase()
@@ -190,7 +172,7 @@ struct TrackInteractorCancelGuardTests {
 
     @Test("cancel inside the lyrics fetch finishes the stale resolve")
     func cancelInsideFetchLyrics() async throws {
-        let playback = StubPlaybackUseCase()
+        let playback = PullRecordingPlaybackUseCase()
         let metadata = ParkingMetadataUseCase()
         metadata.parkCacheCheck = false
         metadata.parkCandidates = false
