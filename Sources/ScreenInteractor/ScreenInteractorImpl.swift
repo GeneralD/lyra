@@ -53,16 +53,27 @@ extension ScreenInteractorImpl: ScreenInteractor {
             .eraseToAnyPublisher()
     }
 
-    /// Resolves the current screen layout based on the active selection strategy.
+    /// Resolves the current screen layout based on the active selection strategy,
+    /// on the calling thread. A `.vacant` selection among several screens takes
+    /// its window snapshot synchronously here, so this is for the launch-time
+    /// layout only; later resolutions go through `resolveState`.
     ///
     /// - Returns: A `ScreenLayout` containing the window frame and hosting view geometry.
     public func resolveLayout() -> ScreenLayout {
-        layout(for: resolveScreen())
+        let selector = screenSelector
+        let screens = screenProvider.screens
+        let snapshot = selectionNeedsSnapshot(selector, among: screens) ? screenProvider.windowSnapshot() : nil
+        return layout(for: resolvedScreen(selector, among: screens, mainScreen: screenProvider.mainScreen, snapshot: snapshot))
     }
 
     /// Resolves the current screen layout and occlusion state from a single
-    /// `resolveScreen()` call, so vacant-screen selection and the occlusion
+    /// screen resolution, so vacant-screen selection and the occlusion
     /// verdict are guaranteed to observe the same screen (#355).
+    ///
+    /// Both measure against one window snapshot, taken only when either needs it
+    /// and off the main thread (#376). Configuration and screens are read before
+    /// it, so a config reload that lands while the snapshot is being taken is
+    /// applied by the resolution that reload triggers, not half-applied here.
     ///
     /// - Parameters:
     ///   - previousScreen: The screen `wasPaused` was measured against. A
@@ -74,10 +85,17 @@ extension ScreenInteractorImpl: ScreenInteractor {
     ///     the resume side of the hysteresis band when `true` and the
     ///     resolved screen matches `previousScreen`.
     /// - Returns: The resolved `ScreenState`.
-    public func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) -> ScreenState {
-        let screen = resolveScreen()
-        let occlusionPause = configService.appStyle.occlusionPause
-        let coverage = occlusionPause.enabled ? screen.map(screenProvider.windowCoverage(for:)) ?? 0 : 0
+    @MainActor
+    public func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) async -> ScreenState {
+        let style = configService.appStyle
+        let occlusionPause = style.occlusionPause
+        let screens = screenProvider.screens
+        let mainScreen = screenProvider.mainScreen
+        let needsSnapshot =
+            selectionNeedsSnapshot(style.screen, among: screens) || (occlusionPause.enabled && !screens.isEmpty)
+        let snapshot = needsSnapshot ? await screenProvider.windowSnapshotInBackground() : nil
+        let screen = resolvedScreen(style.screen, among: screens, mainScreen: mainScreen, snapshot: snapshot)
+        let coverage = occlusionPause.enabled ? measuredCoverage(of: screen, in: snapshot) : 0
         let occluded = Self.isOccluded(
             enabled: occlusionPause.enabled,
             coverage: coverage,
@@ -112,12 +130,27 @@ extension ScreenInteractorImpl: ScreenInteractor {
         )
     }
 
-    private func resolveScreen() -> ScreenInfo? {
-        let screens = screenProvider.screens
+    /// Only `.vacant` reads windows to pick a screen, and with a single screen
+    /// there is nothing to compare it against (#376).
+    private func selectionNeedsSnapshot(_ selector: ScreenSelector, among screens: [ScreenInfo]) -> Bool {
+        selector == .vacant && screens.count > 1
+    }
+
+    private func measuredCoverage(of screen: ScreenInfo?, in snapshot: WindowSnapshot?) -> Double {
+        guard let screen, let snapshot else { return 0 }
+        return screenProvider.windowCoverage(for: screen, in: snapshot)
+    }
+
+    /// Picks the screen for `selector`. `.vacant` measures every screen against
+    /// the same `snapshot`; with a single screen it keeps that one unmeasured,
+    /// even when occlusion pause took a snapshot.
+    private func resolvedScreen(
+        _ selector: ScreenSelector, among screens: [ScreenInfo], mainScreen: ScreenInfo?, snapshot: WindowSnapshot?
+    ) -> ScreenInfo? {
         guard let fallback = screens.first else { return nil }
-        switch screenSelector {
+        switch selector {
         case .main:
-            return screenProvider.mainScreen ?? fallback
+            return mainScreen ?? fallback
         case .primary:
             return fallback
         case .index(let n):
@@ -129,9 +162,10 @@ extension ScreenInteractorImpl: ScreenInteractor {
             return screens.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
                 ?? fallback
         case .vacant:
+            guard selectionNeedsSnapshot(selector, among: screens), let snapshot else { return fallback }
             return
                 screens
-                .map { ($0, screenProvider.windowOccupancy(for: $0)) }
+                .map { ($0, screenProvider.windowOccupancy(for: $0, in: snapshot)) }
                 .min { $0.1 < $1.1 }
                 .map(\.0)
                 ?? fallback

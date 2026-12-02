@@ -708,7 +708,7 @@ let package = Package(
                 .product(name: "Dependencies", package: "swift-dependencies"),
             ]
         ),
-        .testTarget(name: "AppKitScreenProviderTests", dependencies: ["AppKitScreenProvider", "Domain"]),
+        .testTarget(name: "AppKitScreenProviderTests", dependencies: ["AppKitScreenProvider", "Domain", "TestSupport"]),
         .testTarget(name: "AppKitFontMetricsTests", dependencies: ["AppKitFontMetrics", "Domain"]),
         .testTarget(name: "RandomSourceTests", dependencies: ["RandomSource", "Domain"]),
         .testTarget(

@@ -26,8 +26,10 @@ private struct StubScreenInteractor: ScreenInteractor, @unchecked Sendable {
 
     func resolveLayout() -> ScreenLayout { layoutToReturn }
 
-    func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) -> ScreenState {
-        ScreenState(layout: layoutToReturn, isOccluded: isOccludedToReturn)
+    @MainActor
+    func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) async -> ScreenState {
+        // Like the live interactor, a disabled occlusion pause never occludes.
+        ScreenState(layout: layoutToReturn, isOccluded: occlusionPauseEnabled && isOccludedToReturn)
     }
 }
 
@@ -48,7 +50,10 @@ private final class MutableInteractor: ScreenInteractor, @unchecked Sendable {
     let screenChangesCancellations = Collector<Void>()
     /// Records every `resolveState(previousScreen:wasPaused:)` call, so tests
     /// can prove that `stop()` genuinely halts further evaluation instead of
-    /// guessing a duration after which none should have happened.
+    /// guessing a duration after which none should have happened. A call is
+    /// recorded once its answer is fixed, and the presenter applies that answer
+    /// in the same main-actor job, so a test resumed by the record sees it
+    /// applied and can change the next answer without racing this one.
     let resolveStateCalls = Collector<Void>()
     /// Records the `previousScreen` argument received on each call, so tests
     /// can prove `AppPresenter` forwards the screen it last resolved rather
@@ -70,10 +75,14 @@ private final class MutableInteractor: ScreenInteractor, @unchecked Sendable {
 
     func resolveLayout() -> ScreenLayout { layoutToReturn }
 
-    func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) -> ScreenState {
-        resolveStateCalls.append(())
+    @MainActor
+    func resolveState(previousScreen: ScreenInfo?, wasPaused: Bool) async -> ScreenState {
+        // Like the live interactor, a disabled occlusion pause never occludes.
+        let state = ScreenState(
+            layout: layoutToReturn, isOccluded: occlusionPauseEnabled && isOccludedToReturn, screen: screenToReturn)
         receivedPreviousScreens.append(previousScreen)
-        return ScreenState(layout: layoutToReturn, isOccluded: isOccludedToReturn, screen: screenToReturn)
+        resolveStateCalls.append(())
+        return state
     }
 }
 
@@ -268,7 +277,7 @@ struct AppPresenterTests {
     }
 
     @MainActor
-    @Test("onWindowFrameChange fires on every screen-change signal, even when the resolved frame is unchanged (regression: #265)")
+    @Test("onWindowFrameChange fires after every screen-change signal, even when the resolved frame is unchanged (regression: #265)")
     func onWindowFrameChangeReassertsUnchangedFrame() async {
         let first = ScreenLayout(windowFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
         let sameFrame = ScreenLayout(
@@ -295,19 +304,25 @@ struct AppPresenterTests {
         // Subscribe after start so the current layout is dropped.
         presenter.onWindowFrameChange { _ in counter.count += 1 }
 
+        // Each signal is sent once the previous one has been answered: signals
+        // that arrive while a resolution is still waiting are answered together
+        // by the next one (#376), which reasserts the layout once for all of them.
+
         // Same windowFrame (different hostingFrame) → still fires so the window
         // can heal from system-side moves during display reconfiguration.
         interactor.layoutToReturn = sameFrame
         interactor.changes.send(())
+        await settle(counter.$count) { $0 >= 1 }
 
         // Identical layout → still fires for the same reason.
         interactor.changes.send(())
+        await settle(counter.$count) { $0 >= 2 }
 
         // Different windowFrame → fires.
         interactor.layoutToReturn = different
         interactor.changes.send(())
-
         await settle(counter.$count) { $0 >= 3 }
+
         #expect(counter.count == 3)
     }
 
@@ -379,7 +394,6 @@ struct AppPresenterTests {
         // a different display. The ping must re-resolve without a restart.
         screen.layoutToReturn = updated
         config.fire()
-        await flushMainQueue()
         await settle(presenter.$layout) { $0.windowFrame == updated.windowFrame }
 
         #expect(presenter.layout.windowFrame == updated.windowFrame)
@@ -410,9 +424,12 @@ struct AppPresenterTests {
 
         // Switch to vacant via reload. layoutToReturn is still `initial`, so the
         // immediate re-resolve does not change the layout — only polling can.
+        // `.main` with occlusion off neither polls nor resolves at start, so the
+        // first `resolveState` call is the reload's own; once it is recorded its
+        // answer is fixed, and changing the next one below cannot leak into it.
         screen.screenSelector = .vacant
         config.fire()
-        await flushMainQueue()
+        await screen.resolveStateCalls.waitForCount(1)
         #expect(presenter.layout.windowFrame == initial.windowFrame)
 
         // Polling is now armed: a later layout change is picked up on the next tick.
@@ -541,7 +558,9 @@ struct AppPresenterTests {
 
         interactor.occlusionPauseEnabled = false
         config.fire()
-        await flushMainQueue()
+        // A TestClock left un-advanced sends no tick, so only the reload's own
+        // resolution can resume rendering.
+        await settle(presenter.$isRenderingPaused) { !$0 }
 
         #expect(!presenter.isRenderingPaused)
         presenter.stop()
@@ -572,7 +591,9 @@ struct AppPresenterTests {
 
         interactor.occlusionPauseEnabled = true
         config.fire()
-        await flushMainQueue()
+        // A TestClock left un-advanced sends no tick, so only the reload's own
+        // resolution can pause rendering.
+        await settle(presenter.$isRenderingPaused) { $0 }
 
         #expect(presenter.isRenderingPaused)
         presenter.stop()
@@ -663,32 +684,29 @@ struct AppPresenterTests {
             AppPresenter()
         }
 
-        final class Counter: @unchecked Sendable {
-            @Published var count = 0
-        }
-        let counter = Counter()
+        let notified = Collector<ScreenLayout>()
 
         presenter.start()
         await settle(presenter.$layout) { $0.windowFrame == layout.windowFrame }
-        presenter.onWindowFrameChange { _ in counter.count += 1 }
+        presenter.onWindowFrameChange { notified.append($0) }
 
         // The tick resolves the same layout — no notification expected. Wait
-        // for the tick's own `resolveState` call rather than guessing how long
-        // its (synchronous) handling takes to reach the layout assignment —
-        // by the time the call is recorded, that handling has already run to
-        // completion within the same sink invocation.
+        // for the tick's own `resolveState` call: the presenter applies its
+        // answer in the same main-actor job, so the change below cannot reach
+        // this tick.
         #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
         await clock.base.advance(by: clock.elapsing(.seconds(1)))
         await interactor.resolveStateCalls.waitForCount(1)
 
-        #expect(counter.count == 0)
-
-        // Sentinel: a genuine screenChanges signal always notifies (#265).
-        interactor.layoutToReturn = ScreenLayout(windowFrame: CGRect(x: 0, y: 0, width: 3840, height: 2160))
+        // Sentinel: a genuine screenChanges signal always notifies (#265), with a
+        // layout only it can produce. Notifications arrive in order on one
+        // pipeline, so a notification from the tick would sit before it.
+        let sentinel = ScreenLayout(windowFrame: CGRect(x: 0, y: 0, width: 3840, height: 2160))
+        interactor.layoutToReturn = sentinel
         interactor.changes.send(())
-        await settle(counter.$count) { $0 >= 1 }
+        await notified.waitFor { $0 == sentinel }
 
-        #expect(counter.count == 1)
+        #expect(notified.values == [sentinel])
         presenter.stop()
     }
 
@@ -718,9 +736,8 @@ struct AppPresenterTests {
 
         // A poll tick with the same occlusion verdict must not notify again.
         // Wait for its own `resolveState` call — the second, after the start
-        // verdict's — recorded synchronously before the sink's
-        // isRenderingPaused assignment, so the mutation below can't race ahead
-        // of this tick reading the verdict it's meant to repeat.
+        // verdict's — recorded once its answer is fixed, so the mutation below
+        // can't race ahead of this tick reading the verdict it's meant to repeat.
         #expect(await clock.waitForSleeps(of: .seconds(1), count: 1))
         await clock.base.advance(by: clock.elapsing(.seconds(1)))
         await interactor.resolveStateCalls.waitForCount(2)
