@@ -22,6 +22,8 @@ struct LineSplitterTests {
         #expect(splitter.append(Data("one\ntw".utf8)) == ["one"])
         #expect(splitter.append(Data("o\nthree".utf8)) == ["two"])
         #expect(splitter.finish() == "three")
+        // A line that arrives in chunks with no `\n` among them is kept whole.
+        #expect(lines(["a", "b", "c\nd"]) == ["abc", "d"])
     }
 
     @Test("drops the \\r of \\r\\n, even when the two arrive in different chunks")

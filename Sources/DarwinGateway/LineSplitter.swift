@@ -12,12 +12,16 @@ import Foundation
 struct LineSplitter: Sendable {
     private var pending = Data()
 
-    /// Takes the next chunk and returns the lines it completes.
+    /// Takes the next chunk and returns the lines it completes. Only the new chunk is searched
+    /// for a `\n`, so a long line that arrives in many small chunks is not scanned again with
+    /// each of them.
     mutating func append(_ chunk: Data) -> [String] {
-        pending.append(chunk)
-        guard let lastNewline = pending.lastIndex(of: UInt8(ascii: "\n")) else { return [] }
-        let complete = pending[..<lastNewline]
-        pending = Data(pending[pending.index(after: lastNewline)...])
+        guard let lastNewline = chunk.lastIndex(of: UInt8(ascii: "\n")) else {
+            pending.append(chunk)
+            return []
+        }
+        let complete = pending + chunk[..<lastNewline]
+        pending = Data(chunk[chunk.index(after: lastNewline)...])
         return complete.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
             .compactMap(Self.line(from:))
     }
