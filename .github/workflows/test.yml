@@ -35,9 +35,8 @@ jobs:
 
   test:
     runs-on: macos-latest
-    # A test blocked on a thread (the sync→async bridge's `semaphore.wait()`) is out of
-    # reach of Swift Testing's `.timeLimit`; this is the bound that turns such a hang
-    # into a failure instead of a six-hour default (#353).
+    # The test step's own `timeout-minutes` below is what ends a hung run; this one only
+    # bounds the job as a whole instead of a six-hour default (#353, #398).
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -73,6 +72,12 @@ jobs:
         # suspending and `TestClock.advance` moves `now` at once. A test whose order
         # leans on those `.background` round trips then fails on every run, instead
         # of only when the runner is too busy to serve them (#386).
+        #
+        # A test blocked on a thread (the sync→async bridge's `semaphore.wait()`) is out of
+        # reach of Swift Testing's `.timeLimit`; this limit turns such a hang into a failure
+        # (#353). It is the step's, inside the job's, so the samples below are still
+        # uploaded when it fires (#398). A green run takes under five minutes here.
+        timeout-minutes: 20
         env:
           TASK_MEGA_YIELD_COUNT: "0"
         run: |
@@ -80,6 +85,13 @@ jobs:
           PROFDATA="$BIN/codecov/default.profdata"
           COVERAGE_DIR="$RUNNER_TEMP/coverage"
           mkdir -p "$COVERAGE_DIR"
+          # Every 15 s, sample the test processes and list the busiest processes (#398).
+          # A stall leaves no trace in the log, whose lines can arrive minutes late (#386).
+          SAMPLE_DIR="$RUNNER_TEMP/test-samples"
+          mkdir -p "$SAMPLE_DIR"
+          bash scripts/sample-test-processes.sh "$SAMPLE_DIR" "$$" >"$SAMPLE_DIR/sampler.log" 2>&1 &
+          SAMPLER_PID=$!
+          trap 'kill "$SAMPLER_PID" 2>/dev/null || true' EXIT
           # CoreAudioTapGatewayTests exercises the live CoreAudio HAL
           # (aggregate-device churn, process-tap attempt). On a headless
           # runner that destabilizes AVPlayer-dependent suites sharing the
@@ -101,6 +113,17 @@ jobs:
           cp "$PROFDATA" "$COVERAGE_DIR/gateway.profdata"
 
           echo "coverage_dir=$COVERAGE_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Upload test process samples
+        # Whatever the test step's outcome, including its time limit (#398). One artifact
+        # per attempt, so a re-run keeps the stalled attempt's samples.
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-process-samples-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-samples
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Generate lcov report
         id: generate_lcov
