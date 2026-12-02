@@ -100,9 +100,12 @@ private func send(_ playback: PullRecordingPlaybackUseCase, title: String) {
 
 // MARK: - Tests
 
-/// Each `await` in `resolveTrack` is followed by a `Task.isCancelled` guard
-/// that finishes the inner stream quietly instead of emitting a stale update.
-/// Cancelling mid-await is what `switchToLatest` does when the next track
+/// Each `await` in `resolveTrack` that comes back normally after a cancel — the
+/// debounce's sleep, the metadata and lyrics calls — is followed by a
+/// `Task.isCancelled` guard that finishes the inner stream quietly instead of
+/// emitting a stale update. A cancelled `send` throws instead (`TaskPublisher`,
+/// #392), so it unwinds the resolve at once and needs no guard; `TaskPublisherTests`
+/// covers that throw. Cancelling mid-await is what `switchToLatest` does when the next track
 /// arrives — so every test sends track A, proves the resolve is parked inside
 /// the target await, then sends track B and asserts the pipeline still
 /// delivers B's final update.

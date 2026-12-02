@@ -10,8 +10,7 @@ import Testing
 /// Asks for values only when it is told to, and records what reaches it.
 ///
 /// It drops its subscription when it cancels, the way Combine's own subscribers do, and
-/// keeps a weak reference to it: once nothing else holds the subscription, the operation's
-/// task has ended, so a test can wait for that before it reads an absence.
+/// keeps a weak reference to it, so a test can check that nothing else holds it.
 private final class ManualSubscriber<Input: Sendable>: @unchecked Sendable {
     let values = Collector<Input>()
     let completions = Collector<Void>()
@@ -29,12 +28,6 @@ private final class ManualSubscriber<Input: Sendable>: @unchecked Sendable {
         self.initialDemand = initialDemand
         self.demandPerValue = demandPerValue
         self.cancelsOnSubscription = cancelsOnSubscription
-    }
-
-    /// Whether the operation is parked in `send`, waiting for a request. Read through the
-    /// weak reference each time, so the test never holds the subscription alive itself.
-    var isAwaitingDemand: Bool {
-        lock.withLock { observedSubscription as? TaskPublisher<Input>.Inner }?.isAwaitingDemand == true
     }
 
     var isSubscriptionAlive: Bool { lock.withLock { observedSubscription != nil } }
@@ -75,18 +68,34 @@ extension ManualSubscriber: Subscriber {
     }
 }
 
+// MARK: - Probe
+
+/// Records its own release. An operation that captures one — and nothing else holds it —
+/// lets it go only once the operation's task has ended, after the operation and the
+/// publisher's own `finish()` have both run. That is the moment a test can read an absence
+/// at: anything the task was going to deliver has been delivered by then.
+private final class ReleaseProbe: Sendable {
+    private let released: Collector<Void>
+
+    init(_ released: Collector<Void>) { self.released = released }
+
+    deinit { released.append(()) }
+}
+
 // MARK: - Tests
 
 @Suite("TaskPublisher", .timeLimit(.minutes(1)))
 struct TaskPublisherTests {
 
     @Test("a value sent before the subscriber asks for one reaches it once it does (#392)")
-    func valueSentAheadOfTheRequestIsDelivered() async throws {
+    func valueSentAheadOfTheRequestIsDelivered() async {
         let subscriber = ManualSubscriber<Int>()
-        TaskPublisher<Int> { await $0.send(1) }.subscribe(subscriber)
+        let parked = Collector<Void>()
+        TaskPublisher<Int>(onAwaitingDemand: { parked.append(()) }) { try await $0.send(1) }
+            .subscribe(subscriber)
 
         // The operation has sent and is waiting; a `PassthroughSubject` would have dropped it.
-        try #require(await pollUntil(timeout: .seconds(50)) { subscriber.isAwaitingDemand })
+        await parked.waitForCount(1)
         #expect(subscriber.values.values.isEmpty)
 
         subscriber.request(.max(1))
@@ -95,16 +104,17 @@ struct TaskPublisherTests {
     }
 
     @Test("a value beyond the demand waits for the next request, and order is kept")
-    func valueBeyondTheDemandWaits() async throws {
+    func valueBeyondTheDemandWaits() async {
         let subscriber = ManualSubscriber<Int>(initialDemand: .max(1))
-        TaskPublisher<Int> { emitter in
-            await emitter.send(1)
-            await emitter.send(2)
+        let parked = Collector<Void>()
+        TaskPublisher<Int>(onAwaitingDemand: { parked.append(()) }) { emitter in
+            try await emitter.send(1)
+            try await emitter.send(2)
         }
         .subscribe(subscriber)
 
-        await subscriber.values.waitForCount(1)
-        try #require(await pollUntil(timeout: .seconds(50)) { subscriber.isAwaitingDemand })
+        // The first value went out against the initial demand; the second is waiting.
+        await parked.waitForCount(1)
         #expect(subscriber.values.values == [1])
 
         subscriber.request(.max(1))
@@ -116,9 +126,9 @@ struct TaskPublisherTests {
     func demandReturnedFromReceiveCounts() async {
         let subscriber = ManualSubscriber<Int>(initialDemand: .max(1), demandPerValue: .max(1))
         TaskPublisher<Int> { emitter in
-            await emitter.send(1)
-            await emitter.send(2)
-            await emitter.send(3)
+            try await emitter.send(1)
+            try await emitter.send(2)
+            try await emitter.send(3)
         }
         .subscribe(subscriber)
 
@@ -135,13 +145,16 @@ struct TaskPublisherTests {
         #expect(subscriber.values.values.isEmpty)
     }
 
-    @Test("cancelling cancels the operation's task, and nothing it sends afterwards arrives")
-    func cancelStopsTheOperation() async throws {
+    @Test("cancelling cancels the operation's task, and a send afterwards throws without delivering")
+    func cancelStopsTheOperation() async {
         let subscriber = ManualSubscriber<Int>(initialDemand: .unlimited)
         let woken = Collector<Bool>()
-        TaskPublisher<Int> { emitter in
+        let thrown = Collector<Void>()
+        let released = Collector<Void>()
+        TaskPublisher<Int> { [probe = ReleaseProbe(released)] emitter in
+            _ = probe
             woken.append(await suspendUntilCancelled())
-            await emitter.send(1)
+            do { try await emitter.send(1) } catch { thrown.append(()) }
         }
         .subscribe(subscriber)
 
@@ -149,27 +162,29 @@ struct TaskPublisherTests {
         await woken.waitForCount(1)
         #expect(woken.values == [true], "the operation's task was cancelled")
 
-        // Released once the operation's task has ended, after anything it could deliver.
-        try #require(await pollUntil(timeout: .seconds(50)) { !subscriber.isSubscriptionAlive })
+        await released.waitForCount(1)
+        #expect(thrown.count == 1, "the send after the cancel threw")
         #expect(subscriber.values.values.isEmpty)
         #expect(subscriber.completions.values.isEmpty)
     }
 
-    @Test("a send waiting for demand returns at once when the subscription is cancelled")
-    func cancelWakesAWaitingSend() async throws {
+    @Test("a send waiting for demand throws at once when the subscription is cancelled")
+    func cancelWakesAWaitingSend() async {
         let subscriber = ManualSubscriber<Int>()
-        let returned = Collector<Void>()
-        TaskPublisher<Int> { emitter in
-            await emitter.send(1)
-            returned.append(())
+        let parked = Collector<Void>()
+        let thrown = Collector<Void>()
+        let released = Collector<Void>()
+        TaskPublisher<Int>(onAwaitingDemand: { parked.append(()) }) { [probe = ReleaseProbe(released)] emitter in
+            _ = probe
+            do { try await emitter.send(1) } catch { thrown.append(()) }
         }
         .subscribe(subscriber)
-        try #require(await pollUntil(timeout: .seconds(50)) { subscriber.isAwaitingDemand })
+        await parked.waitForCount(1)
 
         subscriber.cancel()
-        await returned.waitForCount(1)
+        await thrown.waitForCount(1)
 
-        try #require(await pollUntil(timeout: .seconds(50)) { !subscriber.isSubscriptionAlive })
+        await released.waitForCount(1)
         #expect(subscriber.values.values.isEmpty)
         #expect(subscriber.completions.values.isEmpty)
     }

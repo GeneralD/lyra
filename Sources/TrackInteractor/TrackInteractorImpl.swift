@@ -157,7 +157,7 @@ public final class TrackInteractorImpl: @unchecked Sendable {
         return TaskPublisher { emitter in
             try? await clock.sleep(for: Self.clearGrace)
             guard !Task.isCancelled else { return }
-            await emitter.send(nil)
+            try await emitter.send(nil)
         }
         .eraseToAnyPublisher()
     }
@@ -204,7 +204,7 @@ extension TrackInteractorImpl {
         return TaskPublisher { emitter in
             for await info in playback.observeNowPlaying() {
                 guard !Task.isCancelled else { return }
-                await emitter.send(info)
+                try await emitter.send(info)
             }
         }
         .eraseToAnyPublisher()
@@ -238,7 +238,7 @@ extension TrackInteractorImpl {
                     // header to show its processing indicator for the round-trip (#57).
                     if aiConfigured, await metadata.isAIMetadataCached(track: rawTrack) == false {
                         guard !Task.isCancelled else { return }
-                        await emitter.send(
+                        try await emitter.send(
                             TrackUpdate(
                                 title: title,
                                 artist: artist,
@@ -255,7 +255,7 @@ extension TrackInteractorImpl {
                         candidates.first.map(\.artist).flatMap { $0.isEmpty ? nil : $0 }
                         ?? artist
 
-                    await emitter.send(
+                    try await emitter.send(
                         TrackUpdate(
                             title: resolvedTitle,
                             artist: resolvedArtist,
@@ -277,7 +277,7 @@ extension TrackInteractorImpl {
                     let finalArtist = result.artistName.flatMap { $0.isEmpty ? nil : $0 } ?? artist
                     let content = lyrics.parseLyricsContent(from: result)
 
-                    await emitter.send(
+                    try await emitter.send(
                         TrackUpdate(
                             title: finalTitle,
                             artist: finalArtist,
