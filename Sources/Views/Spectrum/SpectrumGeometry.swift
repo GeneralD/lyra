@@ -9,6 +9,13 @@ struct SpectrumBar: Equatable {
     let level: Float
 }
 
+/// Bars the `level` gradient direction paints in one color, at the rounded
+/// level that color is picked from (#375).
+struct SpectrumLevelGroup: Equatable {
+    let level: Double
+    let bars: [SpectrumBar]
+}
+
 /// Pure spectrum bar geometry (#23): every method is a pure mapping of
 /// (size, style) → rects / points / alignment / paths, so it is unit-tested
 /// directly against a `SpectrumGeometry` instance without a live
@@ -68,6 +75,18 @@ struct SpectrumGeometry {
             path.addRoundedRect(
                 in: bar.rect, cornerSize: CGSize(width: bar.cornerRadius, height: bar.cornerRadius))
         }
+    }
+
+    /// The bars grouped by their level rounded to the nearest multiple of
+    /// `1 / steps`, in ascending level order, each group keeping its bars in
+    /// track order. The `level` direction fills one path per group instead of
+    /// one per bar (#375); a group's level is at most `1 / (2 * steps)` away
+    /// from the level of any bar in it. A `steps` below 1 counts as 1.
+    func levelGroups(_ bars: [SpectrumBar], steps: Int) -> [SpectrumLevelGroup] {
+        let divisions = Double(max(steps, 1))
+        return Dictionary(grouping: bars) { (Double($0.level) * divisions).rounded() }
+            .sorted { $0.key < $1.key }
+            .map { SpectrumLevelGroup(level: $0.key / divisions, bars: $0.value) }
     }
 
     /// Growth-axis depth of the strip resolved from the placement's

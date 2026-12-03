@@ -222,18 +222,95 @@ struct SpectrumPresenterTests {
     }
 
     @MainActor
-    @Test("no width reported yet yields no bars")
+    @Test("no width reported yet yields no bars and nothing to animate (#375)")
     func zeroWidthNoBars() async {
         let interactor = FakeSpectrumInteractor(style: Self.enabledStyle)
         interactor.magnitudesValue = [1, 1, 1, 1]
         let presenter = Self.presenter(with: interactor)
         presenter.start()
         interactor.capturingSubject.send(true)
+        // The capture flag reaches the presenter through `.receive(on: main)`;
+        // flushing that queue makes the ticks below run while capturing.
+        await flushMainQueue()
 
-        // Capturing flips isAnimating on, but with width 0 the derived count
-        // is 0, so there is nothing to draw until the View reports a width.
-        #expect(await tickUntil(tick: { presenter.tick() }, until: { presenter.isAnimating }))
+        // With width 0 the derived count is 0, so there is nothing to draw
+        // and the timeline stays paused until the View reports a width…
+        #expect(await tickUntil(3, tick: { presenter.tick() }, until: { presenter.isAnimating }) == false)
         #expect(presenter.binHeights().isEmpty)
+
+        // …and the first tick after one is reported animates — the capture
+        // was running all along.
+        presenter.updateBarTrackLength(4)
+        presenter.tick()
+        #expect(presenter.isAnimating)
+        #expect(presenter.binHeights() == [1, 1, 1, 1])
+    }
+
+    @MainActor
+    @Test("a capture that falls silent pauses the animation, and a rising bar resumes it (#375)")
+    func silentCapturePausesAnimation() async {
+        let interactor = FakeSpectrumInteractor(style: Self.enabledStyle)
+        interactor.magnitudesValue = [1, 0.5, 0.25, 0.125]
+        let presenter = Self.presenter(with: interactor)
+        presenter.start()
+        presenter.updateBarTrackLength(4)
+        interactor.capturingSubject.send(true)
+        #expect(await tickUntil(tick: { presenter.tick() }, until: { presenter.isAnimating }))
+
+        // noise_reduction 0 passes the input straight through, so one silent
+        // frame drops every bar to zero while the capture keeps running. The
+        // running capture keeps the (zeroed) state; nothing is left to draw.
+        interactor.magnitudesValue = [0, 0, 0, 0]
+        presenter.tick()
+        #expect(!presenter.isAnimating)
+        #expect(presenter.binHeights() == [0, 0, 0, 0])
+
+        // Silence keeps it paused…
+        presenter.tick()
+        #expect(!presenter.isAnimating)
+
+        // …until sound returns (autosens has raised the gain by now, so only
+        // the bar's presence is asserted, not its height).
+        interactor.magnitudesValue = [0.5, 0, 0, 0]
+        presenter.tick()
+        #expect(presenter.isAnimating)
+        #expect((presenter.binHeights().first ?? 0) > 0)
+    }
+
+    @MainActor
+    @Test("a quiet capture builds up in the integral while the animation is paused (#375)")
+    func quietCaptureKeepsIntegrating() async {
+        // The same quiet input, below the draw threshold on its own, reaches
+        // two presenters that differ only in noise_reduction. Autosens raises
+        // the gain alike in both, so the passthrough one (0) shows what the
+        // single frame gives; the integrating one (0.77) stacks every frame on
+        // the decayed memory, so its bar rises first — unless a paused frame
+        // drops the state it was building.
+        let integratingInteractor = FakeSpectrumInteractor(
+            style: SpectrumStyle(
+                enabled: true, stereo: false, barWidth: 1, barSpacing: 0, noiseReduction: 0.77))
+        let passthroughInteractor = FakeSpectrumInteractor(style: Self.enabledStyle)
+        let integrating = Self.presenter(with: integratingInteractor)
+        let passthrough = Self.presenter(with: passthroughInteractor)
+        for presenter in [integrating, passthrough] {
+            presenter.start()
+            presenter.updateBarTrackLength(1)
+        }
+        for interactor in [integratingInteractor, passthroughInteractor] {
+            interactor.magnitudesValue = [0.0006]
+            interactor.capturingSubject.send(true)
+        }
+        await flushMainQueue()
+
+        let rose = await tickUntil(
+            10,
+            tick: {
+                integrating.tick()
+                passthrough.tick()
+            },
+            until: { integrating.isAnimating })
+        #expect(rose)
+        #expect(!passthrough.isAnimating)
     }
 
     @MainActor
@@ -343,6 +420,56 @@ struct SpectrumPresenterTests {
             presenter.setOcclusionPaused(false)
             presenter.tick()
             #expect(presenter.isAnimating)
+        }
+
+        @MainActor
+        @Test("bars frozen by the pause are cleared when the first tick after resuming is silent (#375)")
+        func resumingIntoSilenceClearsFrozenBars() async {
+            let interactor = FakeSpectrumInteractor(style: SpectrumPresenterTests.enabledStyle)
+            interactor.magnitudesValue = [1, 0.5, 0.25, 0.125]
+            let presenter = SpectrumPresenterTests.presenter(with: interactor)
+            presenter.start()
+            presenter.updateBarTrackLength(4)
+            interactor.capturingSubject.send(true)
+            #expect(await tickUntil(tick: { presenter.tick() }, until: { presenter.isAnimating }))
+
+            // The pause leaves the bars on screen as the last frame drew them.
+            presenter.setOcclusionPaused(true)
+            #expect(!presenter.isAnimating)
+            #expect(!presenter.binHeights().isEmpty)
+
+            // Resuming restores the flag for the bars still up…
+            interactor.magnitudesValue = [0, 0, 0, 0]
+            presenter.setOcclusionPaused(false)
+            #expect(presenter.isAnimating)
+
+            // …so the silent tick that drops them (noise_reduction 0 passes
+            // silence straight through) flips it back off — a change the View
+            // is told about, which redraws the Canvas without the bars.
+            presenter.tick()
+            #expect(!presenter.isAnimating)
+            #expect(presenter.binHeights() == [0, 0, 0, 0])
+        }
+
+        @MainActor
+        @Test("resuming with nothing left on screen keeps the animation paused (#375)")
+        func resumingWithNoBarsStaysPaused() async {
+            let interactor = FakeSpectrumInteractor(style: SpectrumPresenterTests.enabledStyle)
+            interactor.magnitudesValue = [0, 0, 0, 0]
+            let presenter = SpectrumPresenterTests.presenter(with: interactor)
+            presenter.start()
+            presenter.updateBarTrackLength(4)
+            interactor.capturingSubject.send(true)
+            await flushMainQueue()
+            #expect(await tickUntil(3, tick: { presenter.tick() }, until: { presenter.isAnimating }) == false)
+            // The running capture keeps state for all four bars, each at zero,
+            // so a resume that only asked whether any state is kept would
+            // restart the timeline with nothing to draw.
+            #expect(presenter.binHeights() == [0, 0, 0, 0])
+
+            presenter.setOcclusionPaused(true)
+            presenter.setOcclusionPaused(false)
+            #expect(!presenter.isAnimating)
         }
     }
 

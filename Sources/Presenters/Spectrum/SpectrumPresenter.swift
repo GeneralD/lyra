@@ -15,9 +15,11 @@ import Foundation
 /// is why beats tower over one-frame transients. The View's Canvas
 /// reads the result through `binHeights()`, which never mutates state — a
 /// Canvas draw closure runs during view update, where publishing changes is
-/// illegal. `isAnimating` gates the View's `TimelineView` exactly like
-/// `RipplePresenter` (#258): while nothing is captured and every bar has
-/// fallen away, the timeline pauses and the Canvas stops redrawing.
+/// illegal. `isAnimating` gates the View's `TimelineView` like
+/// `RipplePresenter` (#258): once every bar has fallen away, the timeline
+/// pauses and the Canvas stops redrawing — after the capture ends, and also
+/// while it is still running on silence (#375), since there is nothing to draw
+/// until a bar rises again.
 @MainActor
 public final class SpectrumPresenter: ObservableObject {
     /// Per-bar filter state: `mem` is the leaky-integral accumulator (the
@@ -127,11 +129,15 @@ public final class SpectrumPresenter: ObservableObject {
 
     /// Toggles the occlusion-pause hold (#355). While paused, `isAnimating` is
     /// forced to `false` so `SpectrumView`'s `TimelineView` stops redrawing, and
-    /// every later `tick()` bails before it can flip it back on.
+    /// every later `tick()` bails before it can flip it back on. Resuming
+    /// restores the flag the last tick computed — no tick has changed `motion`
+    /// since, so `hasRaisedBar` still holds its answer — so the bars frozen on
+    /// screen during the pause keep animating, and a first tick that finds
+    /// silence publishes the change that clears them instead of leaving them
+    /// drawn. State kept for bars below the threshold does not count (#375).
     public func setOcclusionPaused(_ paused: Bool) {
         isOcclusionPaused = paused
-        guard paused else { return }
-        setAnimating(false)
+        setAnimating(!paused && hasRaisedBar)
     }
 
     /// The View reports the length of the bar track (overlay width for
@@ -173,15 +179,25 @@ public final class SpectrumPresenter: ObservableObject {
             )
         }
         adjustSens(silence: fresh.allSatisfy { $0 == 0 }, framerateMod: constants.framerateMod)
-        let animating =
-            capturing
-            || motion.contains {
-                $0.mem > Self.silenceThreshold || $0.prev > Self.silenceThreshold
-            }
-        // Once the falloff finishes, drop the state entirely so idle ticks
-        // can bail out on the guard above without per-frame array work.
-        if !animating { motion = [] }
+        // A capture that only hears silence leaves nothing to draw either, so
+        // it pauses the View's timeline too; the next tick that raises a bar
+        // resumes it (#375).
+        let animating = hasRaisedBar
+        // Once the capture has ended and the falloff finishes, drop the state
+        // entirely so idle ticks can bail out on the guard above without
+        // per-frame array work. While the capture runs the state stays even
+        // with every bar below the threshold: a quiet input keeps building the
+        // integral toward a visible bar, as it did before the timeline paused
+        // on silence (#375).
+        if !animating && !capturing { motion = [] }
         setAnimating(animating)
+    }
+
+    /// Whether any bar is high enough to draw — what `isAnimating` follows.
+    /// `motion` alone cannot say so: a running capture keeps state for bars
+    /// that are all below the threshold.
+    private var hasRaisedBar: Bool {
+        motion.contains { $0.mem > Self.silenceThreshold || $0.prev > Self.silenceThreshold }
     }
 
     /// Bar heights (0…1) for the current frame. Read-only — safe to call from
