@@ -35,9 +35,9 @@ with the lock race or the service lifecycle by hand.
 - If both instances *do* run (e.g. with separate lock dirs), **both draw the
   overlay**. Z-order becomes ambiguous — you cannot tell which build you are
   looking at — and `check-overlay.swift` (matches `kCGWindowOwnerName == "lyra"`)
-  reports multiple windows (a `WARN` line, then one verdict per window; `--pid`
-  picks one). Verification becomes meaningless. Exclusivity is required, not
-  coexistence.
+  reports multiple windows (a `WARN` line, then one verdict per window;
+  `--pid <pid>` checks only the windows that process owns). Verification
+  becomes meaningless. Exclusivity is required, not coexistence.
 - Only `brew services stop lyra` (which boots the launchd job out, like
   `launchctl bootout gui/$UID/sh.brew.lyra`) keeps it down. General
   principle: **a KeepAlive launchd job must be booted out, not just killed.**

@@ -326,7 +326,9 @@ guard !windows.isEmpty else {
     exit(Verdict.noWindow.rawValue)
 }
 if windows.count > 1 {
-    print("WARN: \(windows.count) lyra windows; are the debug and the installed builds both running? (--pid picks one)")
+    print(
+        "WARN: \(windows.count) lyra windows; are the debug and the installed builds both running? "
+            + "(--pid <pid> checks only that process's windows)")
 }
 // Only the owner can list or read the captures while they exist.
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent("check-overlay-\(UUID().uuidString)")
