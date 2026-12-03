@@ -54,7 +54,7 @@ lyra stop             # stop the daemon
 lyra restart          # restart
 lyra daemon           # run in foreground (debug)
 lyra version          # show version
-lyra healthcheck      # check config, API connectivity and the AI token
+lyra healthcheck      # check config, system load, API connectivity and the AI token
 
 lyra config template  # print default config to stdout
 lyra config init      # create config file with defaults
@@ -72,6 +72,8 @@ lyra benchmark --json # JSON output for CI
 ```
 
 `lyra healthcheck` prints one line per check, tagged `[PASS]`, `[WARN]`, `[SKIP]` or `[FAIL]`, and exits 1 only when a check fails. `[WARN]` flags something worth a look that does not break lyra. If warnings are the worst result, the command exits 0 and the last line reads `All checks passed with N warning(s).` Once a check fails, the failure summary counts only the failures.
+
+The `System load` line divides the machine's 5-minute load average by its logical core count and warns from 6.0 per core, a saturated machine. It needs no running daemon. When the machine is that busy, lyra can stop drawing and the API checks can time out, so read it before the timeouts.
 
 ### Auto-start
 
