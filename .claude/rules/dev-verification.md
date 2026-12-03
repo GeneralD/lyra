@@ -129,9 +129,11 @@ that moment, and carries the load and the main thread's priority. The line is
 written once the main thread runs again, so a thread that is still blocked has
 none yet. Read a line as evidence of a stall, not a missing line as proof that
 none happened: a stall within a minute of the last line is only counted, and
-the count is written only if a later stall writes a line. So a freeze with a
-line within a minute before it may be a stall the log only counted; with no
-line anywhere near it, look elsewhere first.
+the count is written only if a later stall writes a line. While the window is
+still frozen, a missing line is expected: a blocked thread cannot write one.
+Once it has recovered, a line at the recovery is the stall; a freeze with a line
+within a minute before it may be a stall the log only counted; with no line
+anywhere near it, look elsewhere first.
 
 ### After verification — stop and restore
 
