@@ -25,9 +25,11 @@ import Foundation
                 // touches `continuousClock`. UI tests run as a separate process
                 // and would already get the live value.
                 dependencies.continuousClock = ContinuousClock()
-                // The UI-test host runs in a live context, where this key resolves to the
-                // real, always-on `starvation.log` (#377). A UI test must not write there.
+                // The UI-test host runs in a live context, where these keys resolve to the
+                // real, always-on `starvation.log` (#377) and `lyra.pid` heartbeat (#412). A UI
+                // test must write to neither, and with both off the main-loop watch stays idle.
                 dependencies.mainLoopStallLog = MainLoopStallLogKey.testValue
+                dependencies.daemonHeartbeatWriter = DaemonHeartbeatWriterKey.testValue
             }
         }
 

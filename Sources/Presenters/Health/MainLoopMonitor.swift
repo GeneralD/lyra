@@ -5,7 +5,9 @@ import Foundation
 /// Watches the daemon's main actor for starvation (#377). A loop on the main actor
 /// sleeps 2 s at a time; how late it wakes is how long the main actor could not run.
 /// A stall (2 s or more late) gets a line in `mainLoopStallLog` (`starvation.log`),
-/// throttled by `MainLoopWatch`.
+/// throttled by `MainLoopWatch`. On start and at every wake-up, the monitor also publishes
+/// a heartbeat to `daemonHeartbeatWriter` (#412), which the live writer puts in `lyra.pid`.
+/// It runs while either output is on, and feeds only the ones that are.
 ///
 /// Two clocks, on purpose: the sleep runs on the injected `continuousClock`, and the
 /// lateness is measured on `probe.uptime`. A `TestClock` ends a sleep exactly at its
@@ -23,6 +25,7 @@ import Foundation
 public final class MainLoopMonitor {
     @Dependency(\.continuousClock) private var clock
     @Dependency(\.mainLoopStallLog) private var stallLog
+    @Dependency(\.daemonHeartbeatWriter) private var heartbeatWriter
     @Dependency(\.date) private var date
     private let probe: MainLoopProbe
     private let timeZone: TimeZone
@@ -45,14 +48,17 @@ public final class MainLoopMonitor {
     /// Whether the watch loop is running.
     var isRunning: Bool { task != nil }
 
-    /// Starts the watch, unless it is already running or the stall log is disabled.
-    /// The key's test value is disabled, so with the default dependencies nothing starts.
+    /// Starts the watch and publishes the first heartbeat, unless the watch is already
+    /// running or both the stall log and the heartbeat writer are disabled. Both keys'
+    /// test values are disabled, so with the default dependencies nothing starts.
     public func start() {
-        guard task == nil, stallLog.isEnabled else { return }
+        guard task == nil, stallLog.isEnabled || heartbeatWriter.isEnabled else { return }
         // The first baseline is read here, not in the task: a main actor blocked between
         // this return and the task's first turn is a stall too, and a baseline read on
         // that turn would start after it.
         let started = probe.uptime()
+        // A reader finds a heartbeat from the start, not only after the first 2 s.
+        publish(lag: 0, at: started)
         task = Task { @MainActor [weak self, clock, probe, period] in
             // Carried from one wake-up to the next; read again after each observation, so
             // the time spent writing a line is not counted against the next wake-up.
@@ -73,7 +79,10 @@ public final class MainLoopMonitor {
     }
 
     private func observe(lag: Double, at now: Double) {
-        guard let stall = watch.observe(lag: lag, at: now) else { return }
+        let stall = watch.observe(lag: lag, at: now)
+        publish(lag: lag, at: now)
+        // The line's context is read only for a log that writes it.
+        guard let stall, stallLog.isEnabled else { return }
         let line = MainLoopStallLine(
             date: date.now,
             timeZone: timeZone,
@@ -84,5 +93,14 @@ public final class MainLoopMonitor {
             mainThreadPriority: probe.mainThreadPriority(),
             processID: probe.processID())
         stallLog.record(line.text)
+    }
+
+    /// Hands the writer this wake-up and the watch's figures so far.
+    private func publish(lag: Double, at uptime: Double) {
+        guard heartbeatWriter.isEnabled else { return }
+        heartbeatWriter.publish(
+            DaemonHeartbeat(
+                uptime: uptime, interval: period, lag: lag, worstRecentLag: watch.worstRecentLag, stalls: watch.stalls,
+                worstLagSinceStart: watch.worstLagSinceStart))
     }
 }
