@@ -54,7 +54,7 @@ lyra stop             # stop the daemon
 lyra restart          # restart
 lyra daemon           # run in foreground (debug)
 lyra version          # show version
-lyra healthcheck      # check config, system load, API connectivity and the AI token
+lyra healthcheck      # check config, system load, the daemon, API connectivity and the AI token
 
 lyra config template  # print default config to stdout
 lyra config init      # create config file with defaults
@@ -74,6 +74,8 @@ lyra benchmark --json # JSON output for CI
 `lyra healthcheck` prints one line per check, tagged `[PASS]`, `[WARN]`, `[SKIP]` or `[FAIL]`, and exits 1 only when a check fails. `[WARN]` flags something worth a look that does not break lyra. If warnings are the worst result, the command exits 0 and the last line reads `All checks passed with N warning(s).` Once a check fails, the failure summary counts only the failures.
 
 The `System load` line divides the machine's 5-minute load average by its logical core count and warns when the result is 6.0 or more. That much load per core indicates saturation. It needs no running daemon. A machine under that much load can slow lyra down and make the API checks time out, so read this line before suspecting the services.
+
+The `Daemon` line reads the heartbeat the running daemon rewrites every 2 seconds in the second line of its lock file, `~/.cache/lyra/lyra.pid` (always under the home directory; `XDG_CACHE_HOME` does not move it), and reports how late the daemon's main loop is. It fails when the next heartbeat is 10 seconds or more overdue, which means the daemon is not drawing at this moment. It warns from 2 seconds late, either now or within the heartbeat's last minute; that is the same lateness the [starvation log](#starvation-log) records as a stall. A stall the daemon has recovered from passes, with the count and the worst since start in the detail. The line skips when no daemon is running, when the running daemon has written no heartbeat (a daemon older than 2.33.0 never writes one, so restart it after upgrading), or when the heartbeat cannot be read on a second try. A daemon running as another user, or with another home directory, keeps its lock file in that home, so this line reports it as not running.
 
 ### Auto-start
 
