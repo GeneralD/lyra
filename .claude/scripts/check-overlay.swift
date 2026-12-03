@@ -12,6 +12,7 @@
 // a WindowServer internal that read 2432 for a healthy 1920x1080 window on
 // macOS 27.2.1, so it is no longer read.
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 
