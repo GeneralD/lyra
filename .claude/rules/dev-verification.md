@@ -116,10 +116,10 @@ What `check-overlay.swift` checks, per lyra window (#377, #407):
 
 With several windows the first failing one decides the exit code. Options:
 `--pid <pid>`, `--no-wallpaper`, `--no-liveness` (one capture, no frozen
-check), `--interval <seconds>`. `--classify <first.png> [<second.png>]` runs
-the pixel verdict on saved images, to try the thresholds without a broken
-daemon. Never keep or post a capture: it shows the wallpaper, the lyrics and
-the track.
+check), `--interval <seconds>`. `--classify <first.png> [<second.png>]`, on its
+own as the first argument, runs the pixel verdict on saved images, to try the
+thresholds without a broken daemon. Never keep or post a capture: it shows
+the wallpaper, the lyrics and the track.
 
 ### After verification — stop and restore
 

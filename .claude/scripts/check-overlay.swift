@@ -57,7 +57,16 @@ struct Options {
 
 // MARK: - Options
 
-func parsed(_ arguments: ArraySlice<String>, into options: Options = Options()) -> Options? {
+/// `--classify` is a mode of its own: it reads saved images, so no window
+/// option applies to it, and it is accepted only as the first argument.
+func parsed(_ arguments: ArraySlice<String>) -> Options? {
+    guard arguments.first == "--classify" else { return parsedWindowOptions(arguments) }
+    let images = arguments.dropFirst()
+    guard (1...2).contains(images.count), !images.contains(where: { $0.hasPrefix("--") }) else { return nil }
+    return Options(classify: Array(images))
+}
+
+func parsedWindowOptions(_ arguments: ArraySlice<String>, into options: Options = Options()) -> Options? {
     guard let flag = arguments.first else { return options }
     let rest = arguments.dropFirst()
     var next = options
@@ -67,18 +76,14 @@ func parsed(_ arguments: ArraySlice<String>, into options: Options = Options()) 
     case "--pid":
         guard let value = rest.first.flatMap({ Int32($0) }), value > 0 else { return nil }
         next.pid = value
-        return parsed(rest.dropFirst(), into: next)
+        return parsedWindowOptions(rest.dropFirst(), into: next)
     case "--interval":
         guard let value = rest.first.flatMap({ Double($0) }), value.isFinite, value > 0 else { return nil }
         next.interval = value
-        return parsed(rest.dropFirst(), into: next)
-    case "--classify":
-        guard (1...2).contains(rest.count), !rest.contains(where: { $0.hasPrefix("--") }) else { return nil }
-        next.classify = Array(rest)
-        return next
+        return parsedWindowOptions(rest.dropFirst(), into: next)
     default: return nil
     }
-    return parsed(rest, into: next)
+    return parsedWindowOptions(rest, into: next)
 }
 
 // MARK: - Structure
