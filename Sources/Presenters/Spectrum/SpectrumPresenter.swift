@@ -130,13 +130,14 @@ public final class SpectrumPresenter: ObservableObject {
     /// Toggles the occlusion-pause hold (#355). While paused, `isAnimating` is
     /// forced to `false` so `SpectrumView`'s `TimelineView` stops redrawing, and
     /// every later `tick()` bails before it can flip it back on. Resuming
-    /// restores the flag the last tick computed — `motion` is non-empty exactly
-    /// when a bar was still up — so the bars frozen on screen during the pause
-    /// keep animating, and a first tick that finds silence publishes the change
-    /// that clears them instead of leaving them drawn (#375).
+    /// restores the flag the last tick computed — no tick has changed `motion`
+    /// since, so `hasRaisedBar` still holds its answer — so the bars frozen on
+    /// screen during the pause keep animating, and a first tick that finds
+    /// silence publishes the change that clears them instead of leaving them
+    /// drawn. State kept for bars below the threshold does not count (#375).
     public func setOcclusionPaused(_ paused: Bool) {
         isOcclusionPaused = paused
-        setAnimating(!paused && !motion.isEmpty)
+        setAnimating(!paused && hasRaisedBar)
     }
 
     /// The View reports the length of the bar track (overlay width for
@@ -181,14 +182,22 @@ public final class SpectrumPresenter: ObservableObject {
         // A capture that only hears silence leaves nothing to draw either, so
         // it pauses the View's timeline too; the next tick that raises a bar
         // resumes it (#375).
-        let animating = motion.contains {
-            $0.mem > Self.silenceThreshold || $0.prev > Self.silenceThreshold
-        }
-        // Once the falloff finishes, drop the state entirely so idle ticks
-        // after the capture ends can bail out on the guard above without
-        // per-frame array work.
-        if !animating { motion = [] }
+        let animating = hasRaisedBar
+        // Once the capture has ended and the falloff finishes, drop the state
+        // entirely so idle ticks can bail out on the guard above without
+        // per-frame array work. While the capture runs the state stays even
+        // with every bar below the threshold: a quiet input keeps building the
+        // integral toward a visible bar, as it did before the timeline paused
+        // on silence (#375).
+        if !animating && !capturing { motion = [] }
         setAnimating(animating)
+    }
+
+    /// Whether any bar is high enough to draw — what `isAnimating` follows.
+    /// `motion` alone cannot say so: a running capture keeps state for bars
+    /// that are all below the threshold.
+    private var hasRaisedBar: Bool {
+        motion.contains { $0.mem > Self.silenceThreshold || $0.prev > Self.silenceThreshold }
     }
 
     /// Bar heights (0…1) for the current frame. Read-only — safe to call from
