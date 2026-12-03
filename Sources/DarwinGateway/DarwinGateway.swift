@@ -44,7 +44,13 @@ public final class DarwinGateway: @unchecked Sendable {
 
 private struct LockState {
     var fileDescriptor: Int32?
+    /// Where the detail starts: the byte length of the pid line (#412).
+    var detailOffset = 0
 }
+
+/// The most of the lock file `heldLockContents` reads: a pid line and a heartbeat line
+/// come to well under 100 bytes, so this only bounds a file something else filled.
+private let lockFileReadLimit = 4096
 
 // MARK: - ProcessGateway
 
@@ -130,9 +136,40 @@ extension DarwinGateway: ProcessGateway {
             let pidString = "\(ProcessInfo.processInfo.processIdentifier)\n"
             _ = pidString.withCString { Darwin.write(fd, $0, strlen($0)) }
 
-            state.fileDescriptor = fd
+            state = LockState(fileDescriptor: fd, detailOffset: pidString.utf8.count)
             return true
         }
+    }
+
+    public func recordLockDetail(_ detail: String) {
+        lockState.withLock { state in
+            guard let fd = state.fileDescriptor else { return }
+            let bytes = Array(detail.utf8)
+            // One write at the detail's own offset, so the pid line is never touched and a
+            // reader never finds the file cut short in between.
+            let written = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, off_t(state.detailOffset)) }
+            guard written == bytes.count else { return }
+            // Cuts the tail a longer detail left behind; when the detail did not shrink,
+            // the file already ends here and nothing changes.
+            ftruncate(fd, off_t(state.detailOffset + bytes.count))
+        }
+    }
+
+    /// Probes with a shared lock, which is refused only while someone holds the exclusive
+    /// one. Like `isLocked`'s probe, it can make a daemon that starts at that very instant
+    /// fail to take the lock.
+    public var heldLockContents: String? {
+        let fd = open(lockURL.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        // Closing the descriptor also drops the shared lock when it was granted.
+        defer { close(fd) }
+
+        guard flock(fd, LOCK_SH | LOCK_NB) != 0, errno == EWOULDBLOCK else { return nil }
+        // A read that fails reads as empty: the lock is held either way.
+        let bytes = [UInt8](unsafeUninitializedCapacity: lockFileReadLimit) { buffer, count in
+            count = max(0, pread(fd, buffer.baseAddress, lockFileReadLimit, 0))
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     public var isLocked: Bool {
@@ -150,7 +187,7 @@ extension DarwinGateway: ProcessGateway {
     public func releaseLock() {
         if let fd = lockState.withLock({ state -> Int32? in
             let fd = state.fileDescriptor
-            state.fileDescriptor = nil
+            state = LockState()
             return fd
         }) {
             ftruncate(fd, 0)
