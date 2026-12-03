@@ -93,15 +93,17 @@ Shared conventions:
   `AudioTapGateway`, #313).
 - Handlers, use cases, and repositories return data. `StandardOutput` formats
   and prints it. Never pass handler instances into output methods.
-- There are exactly three output paths, all Domain protocols resolved through
-  DI, and every one of them is a write-only sink -- never a DataStore.
-  `StandardOutput` carries CLI results, `DeveloperLog` carries developer
-  diagnostics -- the config-gated lyrics-resolution trace (#331) and the
-  always-on main-loop stall log (#377) -- and `ErrorLog` carries always-on operational errors
-  to stderr (#345). **Never write `fputs` (or `print`, or `os.Logger`) directly
-  from a Source module** -- the only two live `fputs` calls are the injected
-  printers inside `PrintStandardOutput` and `StandardErrorLog`, and a fourth
-  hand-rolled path is what #345 removed. Report errors with
+- Every output path is a Domain protocol resolved through DI, and every one of
+  them is a write-only sink -- never a DataStore. `StandardOutput` carries CLI
+  results, `DeveloperLog` carries developer diagnostics -- the config-gated
+  lyrics-resolution trace (#331) and the always-on main-loop stall log (#377)
+  -- `ErrorLog` carries always-on operational errors to stderr (#345), and
+  `DaemonHeartbeatWriter` publishes the daemon's main-loop heartbeat as the
+  second line of `lyra.pid`, replaced on every wake-up (#412). **Never write
+  `fputs` (or `print`, or `os.Logger`) directly from a Source module** -- the
+  only two live `fputs` calls are the injected printers inside
+  `PrintStandardOutput` and `StandardErrorLog`, and a hand-rolled path beside
+  them is what #345 removed. Report errors with
   `errorLog.record(.subsystem, "<operation> failed: \(error)")`: the `lyra:`
   prefix, the subsystem spelling, and the newline belong to the sink, and the
   subsystem vocabulary is the closed `ErrorSubsystem` enum, so adding a source
