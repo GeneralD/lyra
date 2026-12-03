@@ -308,6 +308,7 @@ let package = Package(
                 "AudioTapDataSource",
                 "ProcessExecutor",
                 "HomebrewServiceProbe",
+                "DaemonHealth",
                 "SQLiteDataStore",
                 "DarwinGateway",
                 "CoreAudioTapGateway",
@@ -527,6 +528,12 @@ let package = Package(
             ]
         ),
 
+        // ── DaemonHealth (healthcheck lines about the machine and the daemon, #377) ──
+        .target(
+            name: "DaemonHealth",
+            dependencies: ["Domain"]
+        ),
+
         // ── HomebrewServiceProbe (does brew services own the daemon? #385) ──
         .target(
             name: "HomebrewServiceProbe",
@@ -711,6 +718,7 @@ let package = Package(
         .testTarget(name: "AppKitScreenProviderTests", dependencies: ["AppKitScreenProvider", "Domain", "TestSupport"]),
         .testTarget(name: "AppKitFontMetricsTests", dependencies: ["AppKitFontMetrics", "Domain"]),
         .testTarget(name: "RandomSourceTests", dependencies: ["RandomSource", "Domain"]),
+        .testTarget(name: "DaemonHealthTests", dependencies: ["DaemonHealth", "Domain"]),
         .testTarget(
             name: "ErrorLogTests",
             dependencies: [
