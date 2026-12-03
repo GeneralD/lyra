@@ -72,7 +72,7 @@ func parsed(_ arguments: ArraySlice<String>, into options: Options = Options()) 
         next.interval = value
         return parsed(rest.dropFirst(), into: next)
     case "--classify":
-        guard (1...2).contains(rest.count) else { return nil }
+        guard (1...2).contains(rest.count), !rest.contains(where: { $0.hasPrefix("--") }) else { return nil }
         next.classify = Array(rest)
         return next
     default: return nil
@@ -111,11 +111,14 @@ func lyraWindows(pid: Int32?) -> [OverlayWindow] {
     }
 }
 
+/// Online rather than active displays: a display that is asleep while the
+/// system is awake drops out of the active list, and the overlay on it would
+/// otherwise read as misplaced.
 func displayBounds() -> [CGRect] {
     var count: UInt32 = 0
-    guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+    guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
     var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-    guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+    guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return [] }
     return ids.prefix(Int(count)).map(CGDisplayBounds)
 }
 
@@ -140,13 +143,14 @@ func structuralProblems(of window: OverlayWindow) -> [String] {
 
 // MARK: - Pixels
 
-/// The capture shrunk to a small grid (CoreGraphics averages the pixels it
-/// drops), keeping only the centre that #373 sampled: away from the header in
-/// the top-left band and a top or bottom spectrum. Lyrics columns and the
-/// ripple can still cross it, which is why a frame counts as dark only when
-/// almost nothing in it is lit.
+/// The capture shrunk to a fixed 96x54 grid whatever its size or aspect ratio
+/// (CoreGraphics averages the pixels it drops), keeping only the centre that
+/// #373 sampled: away from the header in the top-left band and a top or bottom
+/// spectrum. Lyrics columns, the ripple and a side spectrum can still cross it,
+/// which is why a frame counts as dark only when almost nothing in it is lit.
 struct Frame {
     static let gridWidth = 96
+    static let gridHeight = 54
     /// RGBA, premultiplied, one entry per grid cell of the centre region.
     let cells: [[UInt8]]
 
@@ -172,7 +176,7 @@ func frame(at url: URL) -> Frame? {
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width > 0
     else { return nil }
     let width = Frame.gridWidth
-    let height = max(1, Int((Double(width) * Double(image.height) / Double(image.width)).rounded()))
+    let height = Frame.gridHeight
     guard let space = CGColorSpace(name: CGColorSpace.sRGB),
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -190,10 +194,11 @@ func frame(at url: URL) -> Frame? {
 
 func pixelOutcome(first: Frame, second: Frame?) -> Outcome {
     let stats = String(format: "lit=%.2f alpha=%.0f", first.litFraction, first.meanAlpha)
-    guard first.meanAlpha >= 255 * 0.1 else {
+    let opaque = { (frame: Frame) in frame.meanAlpha >= 255 * 0.1 }
+    guard opaque(first), second.map(opaque) ?? true else {
         return Outcome(
             verdict: .transparent,
-            detail: "\(stats): the centre is see-through, so no wallpaper layer is attached. "
+            detail: "\(stats): the centre of a capture is see-through, so no wallpaper layer is attached. "
                 + "Expected when the config sets no wallpaper; rerun with --no-wallpaper then.")
     }
     let dark = first.litFraction < 0.02 && (second?.litFraction ?? 0) < 0.02
@@ -219,20 +224,51 @@ func pixelOutcome(first: Frame, second: Frame?) -> Outcome {
 
 // MARK: - Capture
 
+/// How long one `screencapture` may take. It asks WindowServer for the image,
+/// which is exactly what stalls under the CPU saturation #373 was about.
+let captureTimeout = 10.0
+
+/// One capture of the window, shrunk to a `Frame`. The PNG lives only between
+/// `screencapture` writing it and the decode: it shows the overlay's contents
+/// (wallpaper, lyrics, track), so it is removed on every path out of here.
 func capture(_ window: OverlayWindow, into directory: URL, name: String) -> Frame? {
     let url = directory.appendingPathComponent(name)
+    defer { try? FileManager.default.removeItem(at: url) }
     let process = Process()
+    let finished = DispatchSemaphore(value: 0)
     process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     process.arguments = ["-x", "-o", "-l\(window.id)", url.path]
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
+    process.terminationHandler = { _ in finished.signal() }
     guard (try? process.run()) != nil else { return nil }
-    process.waitUntilExit()
+    guard finished.wait(timeout: .now() + captureTimeout) == .success else {
+        // SIGKILL, not terminate(): the child may have inherited SIG_IGN for SIGTERM from us.
+        kill(process.processIdentifier, SIGKILL)
+        return nil
+    }
     guard process.terminationStatus == 0 else { return nil }
     return frame(at: url)
 }
 
-func outcome(for window: OverlayWindow, options: Options) -> Outcome {
+/// Removes the capture directory and exits when the run is interrupted
+/// (Ctrl-C, a parent's SIGTERM, a closed terminal): `defer` and the normal
+/// cleanup do not run on a signal's default action. The returned sources must
+/// stay alive for the handlers to fire.
+func removingOnSignals(_ directory: URL) -> [DispatchSourceSignal] {
+    [SIGINT, SIGTERM, SIGHUP].map { number in
+        signal(number, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+        source.setEventHandler {
+            try? FileManager.default.removeItem(at: directory)
+            exit(128 + number)
+        }
+        source.resume()
+        return source
+    }
+}
+
+func outcome(for window: OverlayWindow, options: Options, directory: URL) -> Outcome {
     let problems = structuralProblems(of: window)
     guard problems.isEmpty else { return Outcome(verdict: .structure, detail: problems.joined(separator: "; ")) }
     guard options.wallpaper else { return Outcome(verdict: .pass, detail: "structure only (--no-wallpaper)") }
@@ -242,19 +278,14 @@ func outcome(for window: OverlayWindow, options: Options) -> Outcome {
             detail: "structure OK, pixels not checked: the app running this script (terminal, "
                 + "Claude Code, ssh) has no Screen Recording permission")
     }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("check-overlay-\(UUID().uuidString)")
-    guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else {
-        return Outcome(verdict: .error, detail: "could not create \(directory.path)")
-    }
-    // The captures show the overlay's contents (wallpaper, lyrics, track): never keep them.
-    defer { try? FileManager.default.removeItem(at: directory) }
-    guard let first = capture(window, into: directory, name: "first.png") else {
-        return Outcome(verdict: .captureFailed, detail: "screencapture -l\(window.id) failed")
+    let failed = "failed or took longer than \(Int(captureTimeout)) s"
+    guard let first = capture(window, into: directory, name: "\(window.id)-first.png") else {
+        return Outcome(verdict: .captureFailed, detail: "screencapture -l\(window.id) \(failed)")
     }
     guard options.liveness else { return pixelOutcome(first: first, second: nil) }
     Thread.sleep(forTimeInterval: options.interval)
-    guard let second = capture(window, into: directory, name: "second.png") else {
-        return Outcome(verdict: .captureFailed, detail: "the second screencapture -l\(window.id) failed")
+    guard let second = capture(window, into: directory, name: "\(window.id)-second.png") else {
+        return Outcome(verdict: .captureFailed, detail: "the second screencapture -l\(window.id) \(failed)")
     }
     return pixelOutcome(first: first, second: second)
 }
@@ -273,8 +304,9 @@ guard let options = parsed(CommandLine.arguments.dropFirst()) else {
 
 guard options.classify.isEmpty else {
     let frames = options.classify.map { frame(at: URL(fileURLWithPath: $0)) }
-    guard let first = frames[0], frames.allSatisfy({ $0 != nil }) else {
-        print("\(Verdict.error.label): could not read \(options.classify.joined(separator: ", "))")
+    let unreadable = zip(options.classify, frames).filter { $0.1 == nil }.map(\.0)
+    guard let first = frames[0], unreadable.isEmpty else {
+        print("\(Verdict.error.label): could not read \(unreadable.joined(separator: ", ")) as an image")
         exit(Verdict.error.rawValue)
     }
     let result = pixelOutcome(first: first, second: frames.count == 2 ? frames[1] : nil)
@@ -290,10 +322,22 @@ guard !windows.isEmpty else {
 if windows.count > 1 {
     print("WARN: \(windows.count) lyra windows; are the debug and the installed builds both running? (--pid picks one)")
 }
+// Only the owner can list or read the captures while they exist.
+let directory = FileManager.default.temporaryDirectory.appendingPathComponent("check-overlay-\(UUID().uuidString)")
+guard
+    (try? FileManager.default.createDirectory(
+        at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil
+else {
+    print("\(Verdict.error.label): could not create \(directory.path)")
+    exit(Verdict.error.rawValue)
+}
+let signalSources = removingOnSignals(directory)
 let results = windows.map { window in
-    let result = outcome(for: window, options: options)
+    let result = outcome(for: window, options: options, directory: directory)
     let size = "\(Int(window.bounds.width))x\(Int(window.bounds.height))"
     print("\(result.verdict.label): lyra overlay (PID=\(window.pid) window=\(window.id) \(size)) \(result.detail)")
     return result.verdict
 }
+try? FileManager.default.removeItem(at: directory)
+withExtendedLifetime(signalSources) {}
 exit(results.first { $0 != .pass }?.rawValue ?? Verdict.pass.rawValue)

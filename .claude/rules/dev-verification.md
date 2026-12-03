@@ -76,17 +76,31 @@ swift .claude/scripts/check-overlay.swift
 What `check-overlay.swift` checks, per lyra window (#377, #407):
 
 1. **Structure** (no permission needed): the window is on screen, its alpha is
-   above 0, its bounds equal one display's, its layer is the desktop window
+   above 0, its bounds equal one online display's (a display asleep while the
+   system is awake still counts), its layer is the desktop window
    level + 1 (where `AppWindow` puts it), and its sharing state is not "none".
 2. **Permission**: `CGPreflightScreenCaptureAccess()`, which never prompts. It
    asks about whatever runs the script (the terminal, Claude Code, ssh), not
    about lyra. Without it the pixels are not checked, so a missing permission
    is never reported as a blank window.
 3. **Pixels**: `screencapture -x -o -l<windowID>` twice, `--interval` seconds
-   apart (default 1.5), into a temporary directory that is removed afterwards.
-   Only the centre is sampled (the region #373 used), shrunk to a small grid.
-   Black and unchanged is blank; lit but unchanged is frozen; changed is alive,
-   however dark the scene.
+   apart (default 1.5; each capture gives up after 10 s), into an owner-only
+   temporary directory. Each PNG is deleted as soon as it is decoded, and the
+   directory is removed at the end and on SIGINT / SIGTERM / SIGHUP (a
+   SIGKILL still leaves it under `$TMPDIR/check-overlay-*`). Each capture is
+   shrunk to a 96x54 grid and only its centre is read (the region #373 used):
+   - **transparent**: the centre's mean alpha is below 10% in either capture;
+   - **dark**: under 2% of the centre's cells are lit (R+G+B above 24 of 765);
+   - **changed**: the mean per-channel difference between the two captures is
+     at least 1 of 255.
+
+   Dark and unchanged is blank; lit but unchanged is frozen; changed is alive,
+   however dark the scene. Lyrics columns, the ripple and a side spectrum can
+   cross the centre, so a frozen wallpaper under moving lyrics still passes,
+   and with `--no-liveness` (one capture) a dark scene reads as blank. With no
+   wallpaper configured the window is see-through, but lyrics covering the
+   centre can lift its alpha past 10% and read as frozen or alive: use
+   `--no-wallpaper` when no wallpaper is configured.
 
 | Exit | Meaning |
 |---|---|
@@ -97,8 +111,8 @@ What `check-overlay.swift` checks, per lyra window (#377, #407):
 | 4 | Blank: the centre is black and did not change |
 | 5 | Frozen: the centre did not change. Expected while the occlusion pause (#355), system sleep or a dimmed display holds the wallpaper |
 | 6 | No Screen Recording permission for the app running the script; structure was fine |
-| 7 | `screencapture` failed |
-| 8 | Transparent: no wallpaper layer is attached. Expected when the config sets no wallpaper; rerun with `--no-wallpaper`, which checks the structure only |
+| 7 | `screencapture` failed or took longer than 10 s |
+| 8 | Transparent: no wallpaper layer is attached (mean alpha of the centre below 10% in either capture). Expected when the config sets no wallpaper; rerun with `--no-wallpaper`, which checks the structure only |
 
 With several windows the first failing one decides the exit code. Options:
 `--pid <pid>`, `--no-wallpaper`, `--no-liveness` (one capture, no frozen
