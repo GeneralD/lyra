@@ -35,8 +35,12 @@ public struct DaemonHealthCheck {
 extension DaemonHealthCheck: HealthCheckable {
     public var serviceName: String { "Daemon" }
 
+    /// The clock is read before the lock file, so a pause of this process between the two
+    /// reads makes the heartbeat look newer, never older: a daemon that answers is never
+    /// failed for the time this process itself was held up.
     public func healthCheck() async -> HealthCheckResult {
-        switch settledReading {
+        let now = uptime()
+        return switch settledReading {
         case .notRunning:
             HealthCheckResult(status: .skip, detail: "not running")
         case .noHeartbeat(let pid):
@@ -44,7 +48,7 @@ extension DaemonHealthCheck: HealthCheckable {
         case .unreadable(let pid):
             HealthCheckResult(status: .skip, detail: "unreadable heartbeat" + suffix(pid))
         case .beating(let pid, let heartbeat):
-            verdict(pid: pid, heartbeat: heartbeat, now: uptime())
+            verdict(pid: pid, heartbeat: heartbeat, now: now)
         }
     }
 
@@ -65,9 +69,10 @@ extension DaemonHealthCheck: HealthCheckable {
         return .beating(pid: pid, heartbeat)
     }
 
-    /// The lock file is read before the clock, so the heartbeat is never newer than `now`
-    /// but for the codec's rounding to the millisecond. Such an age is negative, and so is
-    /// the lateness, which is under every limit, so neither needs a clamp.
+    /// A heartbeat written after the clock was read is newer than `now`. Its age is negative,
+    /// and so is its lateness, which is under every limit, so neither needs a clamp. A
+    /// heartbeat that stopped changing ages from the clock all the same, so a blocked main
+    /// loop still fails.
     private func verdict(pid: Int, heartbeat: DaemonHeartbeat, now: Double) -> HealthCheckResult {
         let age = now - heartbeat.uptime
         let lateNow = age - heartbeat.interval

@@ -83,7 +83,7 @@ struct DaemonHealthCheckTests {
         #expect(result.detail == detail)
     }
 
-    @Test("with no process holding the lock, the line skips as not running and reads no clock")
+    @Test("with no process holding the lock, the line skips as not running")
     func notRunning() async {
         let calls = Collector<String>()
 
@@ -91,7 +91,7 @@ struct DaemonHealthCheckTests {
 
         #expect(result.status == .skip)
         #expect(result.detail == "not running")
-        #expect(calls.values == ["lock"])
+        #expect(calls.values == ["uptime", "lock"])
     }
 
     @Test(
@@ -116,16 +116,37 @@ struct DaemonHealthCheckTests {
         let result = await check(["1637\nv1 00001", contents(beat())], now: 100, calls: calls).healthCheck()
 
         #expect(result.status == .pass)
-        #expect(calls.values == ["lock", "lock", "uptime"])
+        #expect(calls.values == ["uptime", "lock", "lock"])
     }
 
-    @Test("a whole heartbeat is read once, before the clock")
+    @Test("a whole heartbeat is read once, after the clock")
     func readOnce() async {
         let calls = Collector<String>()
 
         _ = await check([contents(beat()), nil], now: 100, calls: calls).healthCheck()
 
-        #expect(calls.values == ["lock", "uptime"])
+        #expect(calls.values == ["uptime", "lock"])
+    }
+
+    @Test("a pause of this process between its two reads never fails a daemon that kept writing")
+    func pauseBetweenReads() async {
+        // The first read happens at 100. This process is then held up for 15 s, and the
+        // daemon, still on time, rewrites its heartbeat meanwhile.
+        let reads = Collector<String>()
+        let time: @Sendable () -> Double = { reads.values.count > 1 ? 115 : 100 }
+        let paused = DaemonHealthCheck(
+            lockContents: {
+                reads.append("lock")
+                return contents(beat(uptime: time()))
+            },
+            uptime: {
+                reads.append("uptime")
+                return time()
+            })
+
+        let result = await paused.healthCheck()
+
+        #expect(result.status == .pass)
     }
 
     @Test(
@@ -145,7 +166,7 @@ struct DaemonHealthCheckTests {
 
         #expect(result.status == .skip)
         #expect(result.detail == detail)
-        #expect(calls.values == ["lock", "lock"])
+        #expect(calls.values == ["uptime", "lock", "lock"])
     }
 
     @Test("a daemon that exits between the two reads skips as not running")
