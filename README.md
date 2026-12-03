@@ -98,6 +98,25 @@ eval "$(lyra completion zsh)"
 
 Homebrew installs completions automatically.
 
+### Starvation log
+
+When the overlay stops drawing, the usual cause is that the daemon's main
+thread could not run, typically because the machine was saturated. The daemon
+checks for this every 2 seconds and appends a line to
+`${XDG_CACHE_HOME:-~/.cache}/lyra/starvation.log` whenever the main thread was
+held up for 2 seconds or more. It is always on, and a healthy daemon writes
+nothing. The first stall is written at once; after that at most one line a
+minute is written, and the stalls in between are counted on the next line:
+
+```text
+2026-12-03T04:12:55+09:00 main loop was 21.9s late (limit 2.0s) | load 134.2/129.8/101.1 on 10 cores | main-thread priority 31 | pid 1637 | 3 suppressed since last line
+```
+
+A line holds the local time, how late the check ran, the load averages next to
+the core count, the main thread's scheduling priority and the daemon's pid. It
+holds no track, lyrics or path, so it is safe to share. The file is never
+rotated; delete it whenever you like.
+
 ## Configuration
 
 ```sh

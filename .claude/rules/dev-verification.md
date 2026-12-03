@@ -122,6 +122,12 @@ own as the first argument, runs the pixel verdict on saved images, to try the
 thresholds without a broken daemon. Never keep or post a capture: it shows
 the wallpaper, the lyrics and the track.
 
+When a window reads as frozen or blank without an occlusion pause or a sleeping
+display to explain it, read `${XDG_CACHE_HOME:-~/.cache}/lyra/starvation.log`
+(#377): a line there means the daemon's main thread could not run at that
+moment, and carries the load and the main thread's priority. No line means the
+main thread kept waking on time, so look elsewhere.
+
 ### After verification — stop and restore
 
 ```sh
