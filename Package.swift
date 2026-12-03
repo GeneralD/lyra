@@ -528,7 +528,7 @@ let package = Package(
             ]
         ),
 
-        // ── DaemonHealth (healthcheck lines about the machine and the daemon, #377) ──
+        // ── DaemonHealth (healthcheck lines that check no remote service, #377) ──
         .target(
             name: "DaemonHealth",
             dependencies: ["Domain"]

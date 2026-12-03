@@ -6,10 +6,11 @@ import Foundation
 /// was saturated, and nothing in the output said so.
 ///
 /// The measure is the 5-minute load average per logical core, and the line warns from
-/// 6.0. On a 10-core Mac in #373 a healthy machine showed up to 3.2 and a saturated one
-/// 11.6 and more; 6.0 is close to their geometric mean, with about 1.9x of room on either
-/// side. The 5-minute average rides out a short build spike (4.4 in the same record); a
-/// daemon that stalls right now is the daemon line's to report.
+/// 6.0. On a 10-core Mac in #373 a healthy machine showed up to 3.2 (load 25 to 32) and a
+/// saturated one 11.6 and more (116 to 234); where trouble starts in between was not
+/// measured, so 6.0 is close to the geometric mean of the two, with about 1.9x of room on
+/// either side. The 5-minute average keeps a spike of a minute or two from tripping the
+/// line.
 public struct SystemLoadHealthCheck {
     /// The 5-minute load per core at and above which the line warns.
     let limit = 6.0

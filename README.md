@@ -73,7 +73,7 @@ lyra benchmark --json # JSON output for CI
 
 `lyra healthcheck` prints one line per check, tagged `[PASS]`, `[WARN]`, `[SKIP]` or `[FAIL]`, and exits 1 only when a check fails. `[WARN]` flags something worth a look that does not break lyra. If warnings are the worst result, the command exits 0 and the last line reads `All checks passed with N warning(s).` Once a check fails, the failure summary counts only the failures.
 
-The `System load` line divides the machine's 5-minute load average by its logical core count and warns from 6.0 per core, a saturated machine. It needs no running daemon. When the machine is that busy, lyra can stop drawing and the API checks can time out, so read it before the timeouts.
+The `System load` line divides the machine's 5-minute load average by its logical core count and warns from 6.0 per core, a saturated machine. It needs no running daemon. A machine that busy can slow lyra down and make the API checks time out, so read this line before suspecting the services.
 
 ### Auto-start
 
