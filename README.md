@@ -54,7 +54,7 @@ lyra stop             # stop the daemon
 lyra restart          # restart
 lyra daemon           # run in foreground (debug)
 lyra version          # show version
-lyra healthcheck      # check API connectivity
+lyra healthcheck      # check config, API connectivity and the AI token
 
 lyra config template  # print default config to stdout
 lyra config init      # create config file with defaults
@@ -70,6 +70,8 @@ lyra benchmark        # measure CPU/memory baselines
 lyra benchmark -d 30  # 30s per scenario
 lyra benchmark --json # JSON output for CI
 ```
+
+`lyra healthcheck` prints one line per check, tagged `[PASS]`, `[WARN]`, `[SKIP]` or `[FAIL]`, and exits 1 only when a check fails. `[WARN]` flags something worth a look that does not break lyra. If warnings are the worst result, the command exits 0 and the last line reads `All checks passed with N warning(s).` Once a check fails, the failure summary counts only the failures.
 
 ### Auto-start
 

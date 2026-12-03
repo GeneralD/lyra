@@ -134,6 +134,7 @@ public struct PrintStandardOutput: StandardOutput {
             let tag: String
             switch entry.result.status {
             case .pass: tag = "[PASS]"
+            case .warn: tag = "[WARN]"
             case .fail: tag = "[FAIL]"
             case .skip: tag = "[SKIP]"
             }
@@ -142,6 +143,8 @@ public struct PrintStandardOutput: StandardOutput {
 
         write("")
         switch result {
+        case .success(let passed) where passed.warningCount > 0:
+            write("All checks passed with \(passed.warningCount) warning(s).")
         case .success: write("All checks passed.")
         case .failure(let failed): writeError("\(failed.failedCount) check(s) failed.")
         }
