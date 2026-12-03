@@ -40,11 +40,38 @@ struct MainLoopMonitorTests {
         await fixture.wake(after: 2)
         // The next sleep is requested only after the first wake-up was observed.
         #expect(await fixture.clock.waitForSleeps(of: period, count: 2))
+        // A healthy wake-up pays nothing for the context a line would carry.
+        #expect(fixture.contextReadCount == 0)
         await fixture.wake(after: 5)
 
         await fixture.log.lines.waitForCount(1)
         #expect(fixture.log.lines.count == 1)
         #expect(fixture.log.lines.values.first?.contains(" main loop was 3.0s late ") == true)
+        // Load, core count, priority and pid: each read once, for the one line.
+        #expect(fixture.contextReadCount == 4)
+    }
+
+    @Test("stalls within a minute of a line are only counted, and the next line carries the count")
+    func stallsAreThrottledAcrossWakeUps() async throws {
+        let fixture = try Fixture()
+        fixture.monitor.start()
+        #expect(await fixture.clock.waitForSleeps(of: period, count: 1))
+
+        await fixture.wake(after: 4)  // 2.0 s late: the first stall gets a line at once
+        #expect(await fixture.clock.waitForSleeps(of: period, count: 2))
+        await fixture.wake(after: 4)  // 2.0 s late, 4 s after that line: only counted
+        #expect(await fixture.clock.waitForSleeps(of: period, count: 3))
+        await fixture.wake(after: 62)  // 60.0 s late, 66 s after the first line: a line
+
+        // Lines arrive in order on one loop, so a line for the second stall would be the
+        // second one here and fail the checks on it.
+        await fixture.log.lines.waitForCount(2)
+        let lines = fixture.log.lines.values
+        #expect(lines.count == 2)
+        #expect(lines.first?.contains(" main loop was 2.0s late ") == true)
+        #expect(lines.first?.hasSuffix(" | pid 1637") == true)
+        #expect(lines.last?.contains(" main loop was 60.0s late ") == true)
+        #expect(lines.last?.hasSuffix(" | pid 1637 | 1 suppressed since last line") == true)
     }
 
     @Test("with the stall log disabled, start runs nothing")
@@ -107,17 +134,34 @@ private struct Fixture {
     let clock = RecordingClock(TestClock())
     let log: SpyStallLog
     let uptime = OSAllocatedUnfairLock(initialState: 100.0)
+    /// How many times the context a line carries (everything but uptime) was read.
+    private let contextReads = OSAllocatedUnfairLock(initialState: 0)
     let monitor: MainLoopMonitor
+
+    var contextReadCount: Int { contextReads.withLock { $0 } }
 
     init(enabled: Bool = true) throws {
         let log = SpyStallLog(enabled: enabled)
         let date = try Date("2026-12-02T19:12:55Z", strategy: .iso8601)
+        let read: @Sendable () -> Void = { [contextReads] in contextReads.withLock { $0 += 1 } }
         let probe = MainLoopProbe(
             uptime: { [uptime] in uptime.withLock { $0 } },
-            loadAverages: { [134.2, 129.8, 101.1] },
-            coreCount: { 10 },
-            mainThreadPriority: { 31 },
-            processID: { 1637 })
+            loadAverages: {
+                read()
+                return [134.2, 129.8, 101.1]
+            },
+            coreCount: {
+                read()
+                return 10
+            },
+            mainThreadPriority: {
+                read()
+                return 31
+            },
+            processID: {
+                read()
+                return 1637
+            })
         self.log = log
         self.monitor = withDependencies { [clock] in
             $0.continuousClock = clock
