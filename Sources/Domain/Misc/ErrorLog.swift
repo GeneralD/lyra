@@ -5,8 +5,9 @@ import Dependencies
 /// on stderr. Like `DeveloperLog` this is a *StandardOutput-family* contract — an
 /// output sink, never a DataStore: nothing reads it back as domain data.
 ///
-/// It is deliberately separate from `DeveloperLog` (config-gated decision traces, file
-/// output, contains listening history) and from `StandardOutput` (CLI results, which a
+/// It is deliberately separate from `DeveloperLog` (diagnostic files: the config-gated
+/// lyrics trace, which holds listening history, and the always-on stall log) and from
+/// `StandardOutput` (CLI results, which a
 /// DataSource has no business reaching for). Sharing either would have made the three
 /// purposes one switch.
 ///

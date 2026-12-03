@@ -25,6 +25,9 @@ import Foundation
                 // touches `continuousClock`. UI tests run as a separate process
                 // and would already get the live value.
                 dependencies.continuousClock = ContinuousClock()
+                // The UI-test host runs in a live context, where this key resolves to the
+                // real, always-on `starvation.log` (#377). A UI test must not write there.
+                dependencies.mainLoopStallLog = MainLoopStallLogKey.testValue
             }
         }
 
