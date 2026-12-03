@@ -31,6 +31,25 @@ struct MainLoopMonitorTests {
             ])
     }
 
+    @Test("a main actor blocked before the loop first runs is a stall, measured from start")
+    func stallBeforeFirstTurnIsMeasured() async throws {
+        let fixture = try Fixture()
+        defer { fixture.monitor.stop() }
+        fixture.monitor.start()
+        // Still on the main actor, so the loop's task has not had its first turn: 30 s
+        // pass here as if the main actor were blocked right after start.
+        fixture.uptime.withLock { $0 += 30 }
+        #expect(await fixture.clock.waitForSleeps(of: period, count: 1))
+
+        await fixture.wake(after: 2)
+        // The next sleep is requested only after the first wake-up was observed, and the
+        // line is written before it.
+        #expect(await fixture.clock.waitForSleeps(of: period, count: 2))
+
+        #expect(fixture.log.lines.count == 1)
+        #expect(fixture.log.lines.values.first?.contains(" main loop was 30.0s late ") == true)
+    }
+
     @Test("an on-time wake-up writes nothing; the stall after it is the first line")
     func onTimeWritesNothing() async throws {
         let fixture = try Fixture()

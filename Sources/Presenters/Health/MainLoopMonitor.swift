@@ -49,13 +49,20 @@ public final class MainLoopMonitor {
     /// The key's test value is disabled, so with the default dependencies nothing starts.
     public func start() {
         guard task == nil, stallLog.isEnabled else { return }
+        // The first baseline is read here, not in the task: a main actor blocked between
+        // this return and the task's first turn is a stall too, and a baseline read on
+        // that turn would start after it.
+        let started = probe.uptime()
         task = Task { @MainActor [weak self, clock, probe, period] in
+            // Carried from one wake-up to the next; read again after each observation, so
+            // the time spent writing a line is not counted against the next wake-up.
+            var before = started
             while !Task.isCancelled {
-                let before = probe.uptime()
                 guard (try? await clock.sleep(for: .seconds(period))) != nil, !Task.isCancelled else { return }
                 let now = probe.uptime()
                 guard let self else { return }
                 self.observe(lag: max(0, now - before - period), at: now)
+                before = probe.uptime()
             }
         }
     }
