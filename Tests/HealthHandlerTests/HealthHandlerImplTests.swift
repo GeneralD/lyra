@@ -21,6 +21,7 @@ struct HealthHandlerImplTests {
                 return
             }
             #expect(passed.entries.count == 2)
+            #expect(passed.warningCount == 0)
         }
 
         @Test("all checkers fail → failure with all entries")
@@ -98,6 +99,35 @@ struct HealthHandlerImplTests {
                 StubChecker(name: "B", status: .skip),
             ])
             #expect((try? result.get()) != nil)
+        }
+
+        @Test("warn mixed with pass and skip → success in registration order, warnings counted")
+        func warnIsNotFailure() async {
+            let result = await checkWith([
+                StubChecker(name: "A", status: .warn),
+                StubChecker(name: "B", status: .pass),
+                StubChecker(name: "C", status: .skip),
+                StubChecker(name: "D", status: .warn),
+            ])
+            guard case .success(let passed) = result else {
+                Issue.record("Expected success")
+                return
+            }
+            #expect(passed.entries.map(\.serviceName) == ["A", "B", "C", "D"])
+            #expect(passed.warningCount == 2)
+        }
+
+        @Test("warn with one fail → failure that counts only the fail")
+        func warnAndFail() async {
+            let result = await checkWith([
+                StubChecker(name: "A", status: .warn),
+                StubChecker(name: "B", status: .fail),
+            ])
+            guard case .failure(let failed) = result else {
+                Issue.record("Expected failure")
+                return
+            }
+            #expect(failed.failedCount == 1)
         }
     }
 

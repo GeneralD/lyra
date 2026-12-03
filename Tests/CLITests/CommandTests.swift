@@ -355,6 +355,25 @@ struct HealthcheckCommandTests {
         }
     }
 
+    @Test("warnings only does not throw")
+    func warningsOnly() async throws {
+        try await withDependencies {
+            $0.healthHandler = StubHealthHandler(
+                report: .success(
+                    HealthCheckPassed(entries: [
+                        HealthReportEntry(
+                            serviceName: "A",
+                            result: HealthCheckResult(status: .warn, detail: "busy")
+                        )
+                    ]))
+            )
+            $0.standardOutput = SpyStandardOutput()
+        } operation: {
+            let cmd = HealthcheckCommand()
+            try await cmd.run()
+        }
+    }
+
     @Test("some checks fail throws ExitCode.failure")
     func someFail() async {
         await withDependencies {
