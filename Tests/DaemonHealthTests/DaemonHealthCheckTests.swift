@@ -100,6 +100,7 @@ struct DaemonHealthCheckTests {
             ("1637\n", "no heartbeat yet (pid 1637)"),
             ("1637", "no heartbeat yet (pid 1637)"),
             ("", "no heartbeat yet"),
+            ("0\n", "no heartbeat yet"),
         ])
     func noHeartbeat(_ contents: String, _ detail: String) async {
         let result = await check([contents]).healthCheck()
@@ -133,6 +134,9 @@ struct DaemonHealthCheckTests {
             ("1637\nv1 00001", "unreadable heartbeat (pid 1637)"),
             ("1637\nhello", "unreadable heartbeat (pid 1637)"),
             ("abc\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
+            // No process has a pid of 0 or below, so a whole heartbeat under one is not judged.
+            ("0\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
+            ("-1\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
         ])
     func unreadable(_ contents: String, _ detail: String) async {
         let calls = Collector<String>()
