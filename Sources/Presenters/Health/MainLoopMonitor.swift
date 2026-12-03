@@ -18,7 +18,7 @@ import Foundation
 /// 0.5 Hz through both.
 ///
 /// Tests inject `RecordingClock(TestClock())` and move it one sleep at a time. An
-/// `ImmediateClock` would turn this loop into a spin on a cooperative thread (#400).
+/// `ImmediateClock` would turn this loop into a spin on the main actor (#400).
 @MainActor
 public final class MainLoopMonitor {
     @Dependency(\.continuousClock) private var clock
@@ -32,7 +32,9 @@ public final class MainLoopMonitor {
     private var task: Task<Void, Never>?
 
     public convenience init() {
-        self.init(probe: MainLoopProbe(), timeZone: .current)
+        // Autoupdating, so a daemon that stays up while the Mac changes time zone writes
+        // the new local time instead of the one it started with.
+        self.init(probe: MainLoopProbe(), timeZone: .autoupdatingCurrent)
     }
 
     init(probe: MainLoopProbe, timeZone: TimeZone) {
