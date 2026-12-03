@@ -166,21 +166,28 @@ Then in Terminal B:
 ps -M -p "$(pgrep -nx lyra)" | head -3      # main thread priority should read 20
 uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
 
-# Saturate: 12 burners per logical core (#373 saw 11.6 to 23.4 per core).
-n=$((12 * $(sysctl -n hw.logicalcpu)))
-for _ in $(seq "$n"); do yes > /dev/null & echo $! >> /tmp/lyra-burners.pids; done
-
-# Repeat until the 1-minute load passes 11.6 per core (2 to 3 minutes):
-uptime && .build/debug/lyra healthcheck     # expected: Daemon WARN or FAIL
-
-xargs kill < /tmp/lyra-burners.pids && rm /tmp/lyra-burners.pids
+# Saturate with 12 burners per logical core (#373 saw 11.6 to 23.4 per core)
+# and read the line every 30 s for 5 minutes. The 1-minute load needs about
+# 3.5 minutes to pass 11.6 per core; Ctrl-C once it has and Daemon reads WARN
+# or FAIL. The subshell stops the burners however it ends, and its pid file is
+# new each run, so an old pid is never killed.
+(
+  pids=$(mktemp -t lyra-burners)
+  trap 'xargs kill < "$pids" 2>/dev/null; rm -f "$pids"' EXIT
+  trap 'exit 130' INT TERM HUP
+  n=$((12 * $(sysctl -n hw.logicalcpu)))
+  for _ in $(seq "$n"); do yes > /dev/null & echo $! >> "$pids"; done
+  for _ in $(seq 10); do sleep 30; uptime; .build/debug/lyra healthcheck | grep Daemon; done
+)
+pgrep -x yes || echo "no burners left"
 ```
 
 Last, with the burners gone, cover the overlay with a full-screen app for two
 minutes (the occlusion pause, #355, and App Nap may coalesce timers) and run
 `.build/debug/lyra healthcheck` from a terminal on another space: `Daemon`
-should still pass. Paste the three `Daemon` lines, with the `uptime` before
-each, into the PR.
+should still pass. Paste three `Daemon` lines into the PR, each with the
+`uptime` before it: the usual load, the last one under saturation, and the
+full-screen one.
 
 ### After verification — stop and restore
 
