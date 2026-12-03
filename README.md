@@ -71,7 +71,7 @@ lyra benchmark -d 30  # 30s per scenario
 lyra benchmark --json # JSON output for CI
 ```
 
-`lyra healthcheck` prints one line per check, tagged `[PASS]`, `[WARN]`, `[SKIP]` or `[FAIL]`, and exits 1 only when a check fails. `[WARN]` flags something worth a look that does not break lyra, so like `[PASS]` and `[SKIP]` it exits 0; the last line then reads `All checks passed with N warning(s).`
+`lyra healthcheck` prints one line per check, tagged `[PASS]`, `[WARN]`, `[SKIP]` or `[FAIL]`, and exits 1 only when a check fails. `[WARN]` flags something worth a look that does not break lyra. If warnings are the worst result, the command exits 0 and the last line reads `All checks passed with N warning(s).` Once a check fails, the failure summary counts only the failures.
 
 ### Auto-start
 
