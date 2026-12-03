@@ -127,9 +127,11 @@ display to explain it, read `${XDG_CACHE_HOME:-~/.cache}/lyra/starvation.log`
 (#377). A line there means the daemon's main thread woke 2 s or more late at
 that moment, and carries the load and the main thread's priority. The line is
 written once the main thread runs again, so a thread that is still blocked has
-none yet, and stalls within a minute of the last line are only counted in the
-next one. If the window has recovered and the log shows nothing from around
-that time, the main thread kept waking on time, so look elsewhere.
+none yet. Read a line as evidence of a stall, not a missing line as proof that
+none happened: a stall within a minute of the last line is only counted, and
+the count is written only if a later stall writes a line. So a freeze with a
+line within a minute before it may be a stall the log only counted; with no
+line anywhere near it, look elsewhere first.
 
 ### After verification — stop and restore
 

@@ -5,8 +5,8 @@
 /// - A wake-up at least `threshold` seconds late is a stall.
 /// - The first stall gets a line at once. After that, a stall gets a line only when
 ///   `window` seconds have passed since the last line; the stalls in between are
-///   counted and reported on the next line, so a long starvation writes about one
-///   line a minute instead of one every wake-up.
+///   counted and reported on the next line, if a later stall writes one, so a long
+///   starvation writes about one line a minute instead of one every wake-up.
 /// - It also keeps the worst lag of the last `window` seconds and, since start, the
 ///   number of stalls and the worst lag, for anything that reports the daemon's
 ///   health later.
