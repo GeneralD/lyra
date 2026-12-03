@@ -86,8 +86,9 @@ What `check-overlay.swift` checks, per lyra window (#377, #407):
 3. **Pixels**: `screencapture -x -o -l<windowID>` twice, `--interval` seconds
    apart (default 1.5; each capture gives up after 10 s), into an owner-only
    temporary directory. Each PNG is deleted as soon as it is decoded, and the
-   directory is removed at the end and on SIGINT / SIGTERM / SIGHUP (a
-   SIGKILL still leaves it under `$TMPDIR/check-overlay-*`). Each capture is
+   directory is removed at the end and on SIGINT / SIGTERM / SIGHUP, which
+   also kill a `screencapture` still running (a SIGKILL leaves the directory
+   under `$TMPDIR/check-overlay-*`). Each capture is
    shrunk to a 96x54 grid and only its centre is read (the region #373 used):
    - **transparent**: the centre's mean alpha is below 10% in either capture;
    - **dark**: under 2% of the centre's cells are lit (R+G+B above 24 of 765);

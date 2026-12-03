@@ -234,10 +234,43 @@ func pixelOutcome(first: Frame, second: Frame?) -> Outcome {
 /// which is exactly what stalls under the CPU saturation #373 was about.
 let captureTimeout = 10.0
 
+/// The `screencapture` child that is running, if any, so that a signal handler
+/// can stop it before the script exits. A signal sent to the script alone (a
+/// parent's SIGTERM) does not reach the child, and once the script is gone
+/// nothing enforces `captureTimeout` on it.
+final class RunningCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+
+    /// Launches and records the child under one lock, so a signal handler that
+    /// fires meanwhile waits for the launch and then sees the child.
+    func run(_ process: Process) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard (try? process.run()) != nil else { return false }
+        self.process = process
+        return true
+    }
+
+    func finish() {
+        lock.lock()
+        defer { lock.unlock() }
+        process = nil
+    }
+
+    /// Kills the child, if one is running, and keeps the lock: the script is
+    /// about to exit, so no capture may start after this.
+    func stopForExit() {
+        lock.lock()
+        guard let process, process.isRunning else { return }
+        kill(process.processIdentifier, SIGKILL)
+    }
+}
+
 /// One capture of the window, shrunk to a `Frame`. The PNG lives only between
 /// `screencapture` writing it and the decode: it shows the overlay's contents
 /// (wallpaper, lyrics, track), so it is removed on every path out of here.
-func capture(_ window: OverlayWindow, into directory: URL, name: String) -> Frame? {
+func capture(_ window: OverlayWindow, into directory: URL, name: String, running: RunningCapture) -> Frame? {
     let url = directory.appendingPathComponent(name)
     defer { try? FileManager.default.removeItem(at: url) }
     let process = Process()
@@ -247,9 +280,11 @@ func capture(_ window: OverlayWindow, into directory: URL, name: String) -> Fram
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
     process.terminationHandler = { _ in finished.signal() }
-    guard (try? process.run()) != nil else { return nil }
+    guard running.run(process) else { return nil }
+    defer { running.finish() }
     guard finished.wait(timeout: .now() + captureTimeout) == .success else {
-        // SIGKILL, not terminate(): the child may have inherited SIG_IGN for SIGTERM from us.
+        // SIGKILL rather than terminate(): it cannot be caught or put off, and
+        // the capture must not outlive this bound.
         kill(process.processIdentifier, SIGKILL)
         return nil
     }
@@ -257,15 +292,16 @@ func capture(_ window: OverlayWindow, into directory: URL, name: String) -> Fram
     return frame(at: url)
 }
 
-/// Removes the capture directory and exits when the run is interrupted
-/// (Ctrl-C, a parent's SIGTERM, a closed terminal): `defer` and the normal
-/// cleanup do not run on a signal's default action. The returned sources must
-/// stay alive for the handlers to fire.
-func removingOnSignals(_ directory: URL) -> [DispatchSourceSignal] {
+/// Stops the running capture, removes the capture directory and exits when
+/// the run is interrupted (Ctrl-C, a parent's SIGTERM, a closed terminal):
+/// `defer` and the normal cleanup do not run on a signal's default action. The
+/// returned sources must stay alive for the handlers to fire.
+func removingOnSignals(_ directory: URL, stopping running: RunningCapture) -> [DispatchSourceSignal] {
     [SIGINT, SIGTERM, SIGHUP].map { number in
         signal(number, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
         source.setEventHandler {
+            running.stopForExit()
             try? FileManager.default.removeItem(at: directory)
             exit(128 + number)
         }
@@ -274,7 +310,7 @@ func removingOnSignals(_ directory: URL) -> [DispatchSourceSignal] {
     }
 }
 
-func outcome(for window: OverlayWindow, options: Options, directory: URL) -> Outcome {
+func outcome(for window: OverlayWindow, options: Options, directory: URL, running: RunningCapture) -> Outcome {
     let problems = structuralProblems(of: window)
     guard problems.isEmpty else { return Outcome(verdict: .structure, detail: problems.joined(separator: "; ")) }
     guard options.wallpaper else { return Outcome(verdict: .pass, detail: "structure only (--no-wallpaper)") }
@@ -285,12 +321,12 @@ func outcome(for window: OverlayWindow, options: Options, directory: URL) -> Out
                 + "Claude Code, ssh) has no Screen Recording permission")
     }
     let failed = "failed or took longer than \(Int(captureTimeout)) s"
-    guard let first = capture(window, into: directory, name: "\(window.id)-first.png") else {
+    guard let first = capture(window, into: directory, name: "\(window.id)-first.png", running: running) else {
         return Outcome(verdict: .captureFailed, detail: "screencapture -l\(window.id) \(failed)")
     }
     guard options.liveness else { return pixelOutcome(first: first, second: nil) }
     Thread.sleep(forTimeInterval: options.interval)
-    guard let second = capture(window, into: directory, name: "\(window.id)-second.png") else {
+    guard let second = capture(window, into: directory, name: "\(window.id)-second.png", running: running) else {
         return Outcome(verdict: .captureFailed, detail: "the second screencapture -l\(window.id) \(failed)")
     }
     return pixelOutcome(first: first, second: second)
@@ -339,9 +375,10 @@ else {
     print("\(Verdict.error.label): could not create \(directory.path)")
     exit(Verdict.error.rawValue)
 }
-let signalSources = removingOnSignals(directory)
+let running = RunningCapture()
+let signalSources = removingOnSignals(directory, stopping: running)
 let results = windows.map { window in
-    let result = outcome(for: window, options: options, directory: directory)
+    let result = outcome(for: window, options: options, directory: directory, running: running)
     let size = "\(Int(window.bounds.width))x\(Int(window.bounds.height))"
     print("\(result.verdict.label): lyra overlay (PID=\(window.pid) window=\(window.id) \(size)) \(result.detail)")
     return result.verdict
