@@ -95,8 +95,9 @@ Shared conventions:
   and prints it. Never pass handler instances into output methods.
 - There are exactly three output paths, all Domain protocols resolved through
   DI, and every one of them is a write-only sink -- never a DataStore.
-  `StandardOutput` carries CLI results, `DeveloperLog` carries config-gated
-  decision traces (#331), and `ErrorLog` carries always-on operational errors
+  `StandardOutput` carries CLI results, `DeveloperLog` carries developer
+  diagnostics -- the config-gated lyrics-resolution trace (#331) and the
+  always-on main-loop stall log (#377) -- and `ErrorLog` carries always-on operational errors
   to stderr (#345). **Never write `fputs` (or `print`, or `os.Logger`) directly
   from a Source module** -- the only two live `fputs` calls are the injected
   printers inside `PrintStandardOutput` and `StandardErrorLog`, and a fourth

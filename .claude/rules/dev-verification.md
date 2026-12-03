@@ -122,6 +122,19 @@ own as the first argument, runs the pixel verdict on saved images, to try the
 thresholds without a broken daemon. Never keep or post a capture: it shows
 the wallpaper, the lyrics and the track.
 
+When a window reads as frozen or blank without an occlusion pause or a sleeping
+display to explain it, read `${XDG_CACHE_HOME:-~/.cache}/lyra/starvation.log`
+(#377). A line there means the daemon's main thread woke 2 s or more late at
+that moment, and carries the load and the main thread's priority. The line is
+written once the main thread runs again, so a thread that is still blocked has
+none yet. Read a line as evidence of a stall, not a missing line as proof that
+none happened: a stall within a minute of the last line is only counted, and
+the count is written only if a later stall writes a line. While the window is
+still frozen, a missing line is expected: a blocked thread cannot write one.
+Once it has recovered, a line at the recovery is the stall; a freeze with a line
+within a minute before it may be a stall the log only counted; with no line
+anywhere near it, look elsewhere first.
+
 ### After verification — stop and restore
 
 ```sh
