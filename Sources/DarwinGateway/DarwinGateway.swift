@@ -48,7 +48,7 @@ private struct LockState {
     var detailOffset = 0
 }
 
-/// The most of the lock file `heldLockContents` reads: a pid line and a heartbeat line
+/// The most that `heldLockContents` reads: a pid line and a heartbeat line
 /// come to well under 100 bytes, so this only bounds a file something else filled.
 private let lockFileReadLimit = 4096
 
