@@ -18,6 +18,7 @@ struct MainLoopMonitorTests {
     @Test("a wake-up 21.9 s late writes one line with the facts of that moment")
     func stallWritesLine() async throws {
         let fixture = try Fixture()
+        defer { fixture.monitor.stop() }
         fixture.monitor.start()
         #expect(await fixture.clock.waitForSleeps(of: period, count: 1))
 
@@ -53,6 +54,7 @@ struct MainLoopMonitorTests {
     @Test("an on-time wake-up writes nothing; the stall after it is the first line")
     func onTimeWritesNothing() async throws {
         let fixture = try Fixture()
+        defer { fixture.monitor.stop() }
         fixture.monitor.start()
         #expect(await fixture.clock.waitForSleeps(of: period, count: 1))
 
@@ -73,6 +75,7 @@ struct MainLoopMonitorTests {
     @Test("stalls within a minute of a line are only counted, and the next line carries the count")
     func stallsAreThrottledAcrossWakeUps() async throws {
         let fixture = try Fixture()
+        defer { fixture.monitor.stop() }
         fixture.monitor.start()
         #expect(await fixture.clock.waitForSleeps(of: period, count: 1))
 
