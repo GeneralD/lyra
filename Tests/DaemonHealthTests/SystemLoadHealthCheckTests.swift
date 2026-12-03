@@ -21,8 +21,13 @@ struct SystemLoadHealthCheckTests {
             Case(averages: [50.0, 60.0, 70.0], cores: 10, status: .warn),
             Case(averages: [134.2, 129.8, 101.1], cores: 10, status: .warn),
             Case(averages: [234.0, 180.0, 120.0], cores: 10, status: .warn),
-            // Only the 5-minute average counts: a short spike in the 1-minute one passes.
+            // Only the 5-minute average counts: a short spike in the 1-minute one passes,
+            // and a 5-minute peak between quieter 1- and 15-minute values warns.
             Case(averages: [90.0, 30.0, 20.0], cores: 10, status: .pass),
+            Case(averages: [10.0, 60.0, 10.0], cores: 10, status: .warn),
+            // The load is divided by the cores this machine has, not by a fixed count.
+            Case(averages: [17.9, 17.9, 17.9], cores: 3, status: .pass),
+            Case(averages: [18.0, 18.0, 18.0], cores: 3, status: .warn),
         ])
     func verdict(_ test: Case) async {
         let result = await check(test.averages, cores: test.cores).healthCheck()
@@ -48,7 +53,7 @@ struct SystemLoadHealthCheckTests {
                 + " the machine is saturated, which can slow lyra and time out the other checks")
     }
 
-    @Test("a load just under the limit prints below it, never as the limit itself")
+    @Test("a per-core load just under the limit prints below it, never as the limit itself")
     func justUnderLimitPrintsBelow() async {
         let result = await check([50.0, 59.99, 70.0], cores: 10).healthCheck()
 
@@ -72,9 +77,9 @@ struct SystemLoadHealthCheckTests {
         #expect(result.detail == "load average unavailable")
     }
 
-    @Test("no cores to divide by is skipped")
-    func noCoresIsSkipped() async {
-        let result = await check([25.0, 28.0, 30.0], cores: 0).healthCheck()
+    @Test("no cores to divide by is skipped", arguments: [0, -1])
+    func noCoresIsSkipped(_ cores: Int) async {
+        let result = await check([25.0, 28.0, 30.0], cores: cores).healthCheck()
 
         #expect(result.status == .skip)
         #expect(result.detail == "core count unavailable")
