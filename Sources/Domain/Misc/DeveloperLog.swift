@@ -31,8 +31,8 @@ extension DependencyValues {
     }
 }
 
-/// The main-loop stall instance (#377): one line per stall of the daemon's main actor,
-/// written to `starvation.log`. Always on in the daemon, with no config toggle, so the
+/// The main-loop stall instance (#377): a line when the daemon's main actor stalls (the
+/// first at once, then at most one a minute), written to `starvation.log`. Always on in the daemon, with no config toggle, so the
 /// record is there when lyra next stops drawing.
 public enum MainLoopStallLogKey: TestDependencyKey {
     /// Disabled by default, which also keeps the stall watch from starting in tests

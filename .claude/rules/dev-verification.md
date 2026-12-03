@@ -124,9 +124,12 @@ the wallpaper, the lyrics and the track.
 
 When a window reads as frozen or blank without an occlusion pause or a sleeping
 display to explain it, read `${XDG_CACHE_HOME:-~/.cache}/lyra/starvation.log`
-(#377): a line there means the daemon's main thread could not run at that
-moment, and carries the load and the main thread's priority. No line means the
-main thread kept waking on time, so look elsewhere.
+(#377). A line there means the daemon's main thread woke 2 s or more late at
+that moment, and carries the load and the main thread's priority. The line is
+written once the main thread runs again, so a thread that is still blocked has
+none yet, and stalls within a minute of the last line are only counted in the
+next one. If the window has recovered and the log shows nothing from around
+that time, the main thread kept waking on time, so look elsewhere.
 
 ### After verification — stop and restore
 

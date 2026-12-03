@@ -105,8 +105,8 @@ Homebrew installs completions automatically.
 When the overlay stops drawing, the usual cause is that the daemon's main
 thread could not run, typically because the machine was saturated. The daemon
 checks for this every 2 seconds and appends a line to
-`${XDG_CACHE_HOME:-~/.cache}/lyra/starvation.log` whenever the main thread was
-held up for 2 seconds or more. It is always on, and a healthy daemon writes
+`${XDG_CACHE_HOME:-~/.cache}/lyra/starvation.log` whenever a check ran 2
+seconds or more late. It is always on, and a healthy daemon writes
 nothing. The first stall is written at once; after that at most one line a
 minute is written, and the stalls in between are counted on the next line:
 
