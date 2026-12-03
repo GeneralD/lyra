@@ -1,4 +1,5 @@
 import ConfigRepository
+import DaemonHealth
 import Dependencies
 import Domain
 import Foundation
@@ -14,6 +15,9 @@ extension HealthCheckersKey: DependencyKey {
 
         var checkers: [any HealthCheckable] = [
             ConfigRepositoryImpl(),
+            // Before the network checks, so a saturated machine is named above the timeouts
+            // it can cause (#377).
+            SystemLoadHealthCheck(),
             LRCLibHealthCheck {
                 try await ScopedAPISession(timeout: 10) {
                     LRCLibAPI(provider: Provider(baseURL: LRCLibAPI.baseURL, urlSession: $0))
