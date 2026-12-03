@@ -212,6 +212,57 @@ struct PrintStandardOutputTests {
         #expect(captured.stderr == "1 check(s) failed.\n")
     }
 
+    @Test("write health report tags warnings and counts them in the success summary")
+    func writeHealthWarnings() throws {
+        let stdout = try captureStdout { output in
+            output.write(
+                .success(
+                    HealthCheckPassed(entries: [
+                        HealthReportEntry(
+                            serviceName: "System load",
+                            result: .init(status: .warn, detail: "high")
+                        ),
+                        HealthReportEntry(
+                            serviceName: "Lyrics",
+                            result: .init(status: .pass, detail: "ok")
+                        ),
+                        HealthReportEntry(
+                            serviceName: "Daemon",
+                            result: .init(status: .warn, detail: "late")
+                        ),
+                    ])
+                ))
+        }
+
+        #expect(stdout.contains("[WARN] System load......... high\n"))
+        #expect(stdout.contains("[PASS] Lyrics"))
+        #expect(stdout.contains("[WARN] Daemon"))
+        #expect(stdout.hasSuffix("\nAll checks passed with 2 warning(s).\n"))
+    }
+
+    @Test("write health failure counts only the failed checks, not the warnings")
+    func writeHealthFailureIgnoresWarnings() throws {
+        let captured = try captureOutput { output in
+            output.write(
+                .failure(
+                    HealthCheckFailed(entries: [
+                        HealthReportEntry(
+                            serviceName: "Daemon",
+                            result: .init(status: .fail, detail: "stalled")
+                        ),
+                        HealthReportEntry(
+                            serviceName: "System load",
+                            result: .init(status: .warn, detail: "high")
+                        ),
+                    ])
+                ))
+        }
+
+        #expect(captured.stdout.contains("[WARN] System load"))
+        #expect(!captured.stdout.contains("warning"))
+        #expect(captured.stderr == "1 check(s) failed.\n")
+    }
+
     @Test("write config results map success and failure output")
     func writeConfigResults() throws {
         let created = try captureStdout { output in
