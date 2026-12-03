@@ -18,6 +18,9 @@ extension HealthCheckersKey: DependencyKey {
             // Before the network checks, so a saturated machine is named above the timeouts
             // it can cause (#377).
             SystemLoadHealthCheck(),
+            // The daemon's own heartbeat (#413), read through a gateway of this process: a
+            // shared lock probe on `lyra.pid`, which reads nothing unless a daemon holds it.
+            DaemonHealthCheck(lockContents: { ProcessGatewayKey.liveValue.heldLockContents }),
             LRCLibHealthCheck {
                 try await ScopedAPISession(timeout: 10) {
                     LRCLibAPI(provider: Provider(baseURL: LRCLibAPI.baseURL, urlSession: $0))
