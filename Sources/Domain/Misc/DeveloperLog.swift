@@ -35,8 +35,8 @@ extension DependencyValues {
 /// first at once, then at most one a minute), written to `starvation.log`. Always on in the daemon, with no config toggle, so the
 /// record is there when lyra next stops drawing.
 public enum MainLoopStallLogKey: TestDependencyKey {
-    /// Disabled by default, which also keeps the stall watch from starting in tests
-    /// that do not override `$0.mainLoopStallLog`.
+    /// Disabled by default. With the heartbeat writer's test value, also disabled, it
+    /// keeps the main-loop watch from starting in tests that override neither (#412).
     public static let testValue: any DeveloperLog = DisabledDeveloperLog()
 }
 

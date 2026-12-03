@@ -18,6 +18,13 @@ public protocol ProcessGateway: Sendable {
     func acquireLock() -> Bool
     var isLocked: Bool { get }
     func releaseLock()
+    /// Writes `detail` after the pid line of the lock file this instance holds, replacing
+    /// the detail written before (#412). Does nothing while the lock is not held.
+    func recordLockDetail(_ detail: String)
+    /// The lock file's contents while some process holds the lock (#412), whoever holds
+    /// it; an empty string when it is held but nothing has been written yet. `nil` when
+    /// nobody holds it, whatever the file still says.
+    var heldLockContents: String? { get }
 
     // launchctl
     @discardableResult
@@ -53,6 +60,14 @@ public protocol ProcessGateway: Sendable {
     ) async throws -> (status: Int32, stdout: String, stderr: String)
 }
 
+/// Defaults for the lock-file detail (#412), so a test double that never meets the
+/// heartbeat need not spell them out. `DarwinGateway` implements both, and
+/// `UnimplementedProcessGateway` traps on both, so a gateway that forgot them is found.
+extension ProcessGateway {
+    public func recordLockDetail(_ detail: String) {}
+    public var heldLockContents: String? { nil }
+}
+
 public enum ProcessGatewayKey: TestDependencyKey {
     public static let testValue: any ProcessGateway = UnimplementedProcessGateway()
 }
@@ -73,6 +88,8 @@ private struct UnimplementedProcessGateway: ProcessGateway {
     func acquireLock() -> Bool { fatalError("ProcessGateway.acquireLock not implemented") }
     var isLocked: Bool { fatalError("ProcessGateway.isLocked not implemented") }
     func releaseLock() { fatalError("ProcessGateway.releaseLock not implemented") }
+    func recordLockDetail(_ detail: String) { fatalError("ProcessGateway.recordLockDetail not implemented") }
+    var heldLockContents: String? { fatalError("ProcessGateway.heldLockContents not implemented") }
     func runLaunchctl(_ arguments: [String]) -> Int32 { fatalError("ProcessGateway.runLaunchctl not implemented") }
     func isLaunchdJobLoaded(label: String) -> Bool {
         fatalError("ProcessGateway.isLaunchdJobLoaded not implemented")

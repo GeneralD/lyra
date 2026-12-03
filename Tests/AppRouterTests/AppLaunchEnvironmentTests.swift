@@ -375,6 +375,24 @@ struct AppDependencyBootstrapTests {
 
         #expect(!log.isEnabled)
     }
+
+    @Test("UI-test mode turns the always-on lyra.pid heartbeat off (#412)")
+    func uiTestModeDisablesHeartbeat() {
+        let bootstrap = AppDependencyBootstrap(
+            launchEnvironment: .init(environment: [.uiTestMode: "1"])
+        )
+
+        // Start from an enabled writer, as the UI-test host's live context would.
+        let writer = withDependencies {
+            $0.daemonHeartbeatWriter = SpyHeartbeatWriter()
+            bootstrap.apply(to: &$0)
+        } operation: {
+            @Dependency(\.daemonHeartbeatWriter) var writer
+            return writer
+        }
+
+        #expect(!writer.isEnabled)
+    }
 }
 
 /// An enabled stall log that keeps what it is given.
@@ -382,6 +400,13 @@ private final class SpyStallLog: DeveloperLog {
     let lines = Collector<String>()
     var isEnabled: Bool { true }
     func record(_ text: String) { lines.append(text) }
+}
+
+/// An enabled heartbeat writer that keeps what it is given.
+private struct SpyHeartbeatWriter: DaemonHeartbeatWriter {
+    let heartbeats = Collector<DaemonHeartbeat>()
+    var isEnabled: Bool { true }
+    func publish(_ heartbeat: DaemonHeartbeat) { heartbeats.append(heartbeat) }
 }
 
 @MainActor
@@ -601,7 +626,7 @@ struct AppRouterTests {
         #expect(clock.cancelledCount(of: .seconds(2)) == 1)
     }
 
-    @Test("with the default stall log, start leaves the main-loop watch idle (#377)")
+    @Test("with the default stall log and heartbeat writer, start leaves the main-loop watch idle (#377, #412)")
     func defaultStallLogLeavesMonitorIdle() throws {
         let router = AppRouter(
             launchEnvironment: .init(environment: [.uiTestMode: "true"]),

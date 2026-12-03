@@ -169,8 +169,8 @@ public final class AppRouter {
             scheduler.start(in: window)
 
             // Last, so the heavy work of starting up is not counted as the first stall
-            // (#377). It starts only when the stall log is enabled, which the key's test
-            // value is not.
+            // (#377). It starts only when the stall log or the heartbeat writer (#412) is
+            // enabled, which neither key's test value is.
             let monitor = MainLoopMonitor()
             mainLoopMonitor = monitor
             monitor.start()

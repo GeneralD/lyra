@@ -135,6 +135,16 @@ Once it has recovered, a line at the recovery is the stall; a freeze with a line
 within a minute before it may be a stall the log only counted; with no line
 anywhere near it, look elsewhere first.
 
+A thread that is blocked right now shows up in `lyra.pid` instead (#412). While
+the daemon runs, the file holds two lines: its pid, then a heartbeat the main
+thread rewrites on start and every 2 s,
+`v1 <uptime> <interval> <lag> <worst lag, last 60 s> <stalls> <worst lag since start>`
+(seconds, fixed width). Read it twice, a few seconds apart: a heartbeat that
+does not change while the daemon is alive means the main thread is not running
+at this moment. A line read while no process holds the lock is left over from
+a daemon that died, not a current reading; a new daemon empties the file when it
+takes the lock.
+
 ### After verification — stop and restore
 
 ```sh

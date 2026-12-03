@@ -718,7 +718,7 @@ let package = Package(
         .testTarget(name: "AppKitScreenProviderTests", dependencies: ["AppKitScreenProvider", "Domain", "TestSupport"]),
         .testTarget(name: "AppKitFontMetricsTests", dependencies: ["AppKitFontMetrics", "Domain"]),
         .testTarget(name: "RandomSourceTests", dependencies: ["RandomSource", "Domain"]),
-        .testTarget(name: "DaemonHealthTests", dependencies: ["DaemonHealth", "Domain"]),
+        .testTarget(name: "DaemonHealthTests", dependencies: ["DaemonHealth", "Domain", "TestSupport"]),
         .testTarget(
             name: "ErrorLogTests",
             dependencies: [
