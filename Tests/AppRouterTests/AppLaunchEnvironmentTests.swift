@@ -3,13 +3,13 @@ import AppKit
 import Combine
 import Dependencies
 import Domain
-import Presenters
 import SwiftUI
 import TestSupport
 import Testing
 import Views
 
 @testable import AppRouter
+@testable import Presenters
 
 private func sameLayout(_ lhs: ScreenLayout?, _ rhs: ScreenLayout) -> Bool {
     guard let lhs else { return false }
@@ -357,6 +357,31 @@ struct AppDependencyBootstrapTests {
         #expect(pausedState.layout == layout)
         #expect(freshState.screen == nil)
     }
+
+    @Test("UI-test mode turns the always-on starvation log off (#377)")
+    func uiTestModeDisablesStallLog() {
+        let bootstrap = AppDependencyBootstrap(
+            launchEnvironment: .init(environment: [.uiTestMode: "1"])
+        )
+
+        // Start from an enabled log, as the UI-test host's live context would.
+        let log = withDependencies {
+            $0.mainLoopStallLog = SpyStallLog()
+            bootstrap.apply(to: &$0)
+        } operation: {
+            @Dependency(\.mainLoopStallLog) var log
+            return log
+        }
+
+        #expect(!log.isEnabled)
+    }
+}
+
+/// An enabled stall log that keeps what it is given.
+private final class SpyStallLog: DeveloperLog {
+    let lines = Collector<String>()
+    var isEnabled: Bool { true }
+    func record(_ text: String) { lines.append(text) }
 }
 
 @MainActor
@@ -538,6 +563,57 @@ struct AppRouterTests {
         // construction, the exact instance that was started is the one stopped.
         #expect(spy.stopCallCount == 1)
         #expect(!hasValue(named: "configStatusPresenter", from: router))
+    }
+
+    @Test("start runs the main-loop watch when the stall log is enabled, and stop ends it (#377)")
+    func startAndStopRunMainLoopMonitor() async {
+        let clock = RecordingClock(TestClock())
+        let router = AppRouter(
+            bootstrap: AppDependencyBootstrap { dependencies in
+                dependencies.screenInteractor = MutableScreenInteractor(
+                    layout: ScreenLayout(
+                        windowFrame: CGRect(x: 0, y: 0, width: 800, height: 600),
+                        hostingFrame: CGRect(x: 0, y: 0, width: 800, height: 600),
+                        screenOrigin: .zero
+                    )
+                )
+                dependencies.trackInteractor = FixtureTrackInteractor(title: "Song", artist: "Artist", lyrics: ["L1"])
+                dependencies.wallpaperInteractor = FixtureWallpaperInteractor(wallpaperState: .init(items: []))
+                dependencies.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
+                // Never `ImmediateClock` here: with the log enabled, the watch would spin (#400).
+                dependencies.continuousClock = clock
+                dependencies.mainLoopStallLog = SpyStallLog()
+            },
+            windowFactory: { _, _, _, _, _, _, _ in SpyWindow() },
+            frameSchedulerFactory: { _ in SpyFrameScheduler() }
+        )
+
+        router.start()
+
+        // The watch's 2 s sleep is what proves its loop is running.
+        #expect(await clock.waitForSleeps(of: .seconds(2), count: 1))
+        #expect(hasValue(named: "mainLoopMonitor", from: router))
+
+        router.stop()
+
+        #expect(!hasValue(named: "mainLoopMonitor", from: router))
+        #expect(await clock.waitForNoPendingSleeps(of: .seconds(2)))
+        #expect(clock.cancelledCount(of: .seconds(2)) == 1)
+    }
+
+    @Test("with the default stall log, start leaves the main-loop watch idle (#377)")
+    func defaultStallLogLeavesMonitorIdle() throws {
+        let router = AppRouter(
+            launchEnvironment: .init(environment: [.uiTestMode: "true"]),
+            windowFactory: { _, _, _, _, _, _, _ in SpyWindow() },
+            frameSchedulerFactory: { _ in SpyFrameScheduler() }
+        )
+
+        router.start()
+        defer { router.stop() }
+
+        let monitor = try #require(value(named: "mainLoopMonitor", from: router) as MainLoopMonitor?)
+        #expect(!monitor.isRunning)
     }
 
     @Test("start forwards layout changes and player attachment to the window")

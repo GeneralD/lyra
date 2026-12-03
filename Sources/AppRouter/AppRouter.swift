@@ -25,6 +25,7 @@ public final class AppRouter {
 
     private var appWindow: (any OverlayWindow)?
     private var frameScheduler: (any FrameScheduler)?
+    private var mainLoopMonitor: MainLoopMonitor?
 
     static func defaultFrameSchedulerFactory(
         onFrame: @escaping @MainActor (Double) -> Void
@@ -166,10 +167,20 @@ public final class AppRouter {
             let scheduler = frameSchedulerFactory(onFrame)
             self.frameScheduler = scheduler
             scheduler.start(in: window)
+
+            // Last, so the heavy work of starting up is not counted as the first stall
+            // (#377). It starts only when the stall log is enabled, which the key's test
+            // value is not.
+            let monitor = MainLoopMonitor()
+            mainLoopMonitor = monitor
+            monitor.start()
         }
     }
 
     public func stop() {
+        mainLoopMonitor?.stop()
+        defer { mainLoopMonitor = nil }
+
         appPresenter?.stop()
         defer { appPresenter = nil }
 
