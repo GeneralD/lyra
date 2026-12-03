@@ -35,8 +35,9 @@ with the lock race or the service lifecycle by hand.
 - If both instances *do* run (e.g. with separate lock dirs), **both draw the
   overlay**. Z-order becomes ambiguous — you cannot tell which build you are
   looking at — and `check-overlay.swift` (matches `kCGWindowOwnerName == "lyra"`)
-  reports multiple windows. Verification becomes meaningless. Exclusivity is
-  required, not coexistence.
+  reports multiple windows (a `WARN` line, then one verdict per window;
+  `--pid <pid>` checks only the windows that process owns). Verification
+  becomes meaningless. Exclusivity is required, not coexistence.
 - Only `brew services stop lyra` (which boots the launchd job out, like
   `launchctl bootout gui/$UID/sh.brew.lyra`) keeps it down. General
   principle: **a KeepAlive launchd job must be booted out, not just killed.**
@@ -71,6 +72,55 @@ swift build && .build/debug/lyra daemon
 #    (now unambiguous — only the debug instance is running):
 swift .claude/scripts/check-overlay.swift
 ```
+
+What `check-overlay.swift` checks, per lyra window (#377, #407):
+
+1. **Structure** (no permission needed): the window is on screen, its alpha is
+   above 0, its bounds equal one online display's (a display asleep while the
+   system is awake still counts), its layer is the desktop window
+   level + 1 (where `AppWindow` puts it), and its sharing state is not "none".
+2. **Permission**: `CGPreflightScreenCaptureAccess()`, which never prompts. It
+   asks about whatever runs the script (the terminal, Claude Code, ssh), not
+   about lyra. Without it the pixels are not checked, so a missing permission
+   is never reported as a blank window.
+3. **Pixels**: `screencapture -x -o -l<windowID>` twice, `--interval` seconds
+   apart (default 1.5; each capture gives up after 10 s), into an owner-only
+   temporary directory. Each PNG is deleted as soon as it is decoded, and the
+   directory is removed at the end and on SIGINT / SIGTERM / SIGHUP, which
+   also kill a `screencapture` still running (a SIGKILL leaves the directory
+   under `$TMPDIR/check-overlay-*`). Each capture is
+   shrunk to a 96x54 grid and only its centre is read (the region #373 used):
+   - **transparent**: the centre's mean alpha is below 10% in either capture;
+   - **dark**: under 2% of the centre's cells are lit (R+G+B above 24 of 765);
+   - **changed**: the mean per-channel difference between the two captures is
+     at least 1 of 255.
+
+   Dark and unchanged is blank; lit but unchanged is frozen; changed is alive,
+   however dark the scene. Lyrics columns, the ripple and a side spectrum can
+   cross the centre, so a frozen wallpaper under moving lyrics still passes,
+   and with `--no-liveness` (one capture) a dark scene reads as blank. With no
+   wallpaper configured the window is see-through, but lyrics covering the
+   centre can lift its alpha past 10% and read as frozen or alive: use
+   `--no-wallpaper` when no wallpaper is configured.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every lyra window passed |
+| 1 | Bad arguments or an unexpected error |
+| 2 | No lyra window (for `--pid`, none of that process) |
+| 3 | Structure: off screen, alpha 0, bounds match no display, wrong layer, or not capturable |
+| 4 | Blank: the centre is black and did not change |
+| 5 | Frozen: the centre did not change. Expected while the occlusion pause (#355), system sleep or a dimmed display holds the wallpaper |
+| 6 | No Screen Recording permission for the app running the script; structure was fine |
+| 7 | `screencapture` failed or took longer than 10 s |
+| 8 | Transparent: no wallpaper layer is attached (mean alpha of the centre below 10% in either capture). Expected when the config sets no wallpaper; rerun with `--no-wallpaper`, which checks the structure only |
+
+With several windows the first failing one decides the exit code. Options:
+`--pid <pid>`, `--no-wallpaper`, `--no-liveness` (one capture, no frozen
+check), `--interval <seconds>`. `--classify <first.png> [<second.png>]`, on its
+own as the first argument, runs the pixel verdict on saved images, to try the
+thresholds without a broken daemon. Never keep or post a capture: it shows
+the wallpaper, the lyrics and the track.
 
 ### After verification — stop and restore
 

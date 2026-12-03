@@ -24,7 +24,7 @@ make format                          # auto-fix formatting
 make benchmark                       # run CPU/memory benchmarks (release build)
 lyra benchmark                       # measure baselines (idle, cpu_spike, memory_alloc)
 lyra benchmark -d 30 --json          # 30s per scenario, JSON output
-swift .claude/scripts/check-overlay.swift  # verify overlay is rendering
+swift .claude/scripts/check-overlay.swift  # verify overlay is rendering (exit codes: .claude/rules/dev-verification.md)
 ```
 
 To run the debug build for visual verification while the Homebrew service is
