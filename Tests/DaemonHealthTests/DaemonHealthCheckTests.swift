@@ -154,14 +154,20 @@ struct DaemonHealthCheckTests {
 
     @Test("the live clock is this machine's uptime, the one the daemon writes its heartbeat on")
     func liveUptime() async {
-        let live = DaemonHealthCheck(lockContents: {
+        let fresh = DaemonHealthCheck(lockContents: {
             contents(beat(uptime: ProcessInfo.processInfo.systemUptime))
         })
+        let stale = DaemonHealthCheck(lockContents: {
+            contents(beat(uptime: ProcessInfo.processInfo.systemUptime - 30))
+        })
 
-        let result = await live.healthCheck()
+        let freshResult = await fresh.healthCheck()
+        let staleResult = await stale.healthCheck()
 
-        #expect(result.status == .pass)
-        #expect(result.detail == "pid 1637, main loop on time (no stalls since start)")
+        #expect(freshResult.status == .pass)
+        #expect(freshResult.detail == "pid 1637, main loop on time (no stalls since start)")
+        // Written 30 s ago on the same clock, so about 28 s past its next wake-up.
+        #expect(staleResult.status == .fail)
     }
 
     @Test("the line is named Daemon")
