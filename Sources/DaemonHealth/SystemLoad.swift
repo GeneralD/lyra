@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// The machine's load averages and logical core count (#377), as function values so a test
