@@ -158,6 +158,8 @@ struct DaemonHealthCheckTests {
             // No process has a pid of 0 or below, so a whole heartbeat under one is not judged.
             ("0\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
             ("-1\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
+            // Darwin pids are Int32, so a line past that range is as unreal as a negative one.
+            ("99999999999\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
         ])
     func unreadable(_ contents: String, _ detail: String) async {
         let calls = Collector<String>()

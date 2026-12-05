@@ -63,7 +63,7 @@ extension DaemonHealthCheck: HealthCheckable {
     private func reading(_ contents: String?) -> LockReading {
         guard let contents else { return .notRunning }
         let lines = contents.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let pid = lines.first.flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+        let pid = lines.first.flatMap { Int32($0) }.flatMap { $0 > 0 ? Int($0) : nil }
         guard lines.count > 1, !lines[1].isEmpty else { return .noHeartbeat(pid: pid) }
         guard let pid, let heartbeat = codec.decoded(lines[1]) else { return .unreadable(pid: pid) }
         return .beating(pid: pid, heartbeat)
