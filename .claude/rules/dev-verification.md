@@ -173,15 +173,20 @@ uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
 # new each run, so an old pid is never killed. No burner starts without a pid
 # file, and one whose pid cannot be recorded is stopped at once. The burners get
 # KILL: one stopped just after `&` may not have exec'd `yes` yet, and a TERM
-# reaching it then is lost to the shell's trap reset.
+# reaching it then is lost to the shell's trap reset. INT/TERM/HUP are
+# ignored between starting a burner and recording its pid, so a signal in
+# that gap cannot leave an unrecorded burner running — it is simply not
+# acted on until the pid is safely in the file.
 (
   pids=$(mktemp -t lyra-burners) || exit 1
   trap 'xargs kill -KILL < "$pids" 2>/dev/null; rm -f "$pids"' EXIT
   trap 'exit 130' INT TERM HUP
   n=$((12 * $(sysctl -n hw.logicalcpu)))
   for _ in $(seq "$n"); do
+    trap '' INT TERM HUP
     yes > /dev/null &
     echo $! >> "$pids" || { kill -KILL $!; exit 1; }
+    trap 'exit 130' INT TERM HUP
   done
   for _ in $(seq 10); do sleep 30; uptime; .build/debug/lyra healthcheck | grep Daemon; done
 )
