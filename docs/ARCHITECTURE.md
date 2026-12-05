@@ -521,7 +521,7 @@ Tests: `HeartbeatCodecTests` and `LockFileHeartbeatWriterTests`, the heartbeat c
 | otherwise | PASS | `pid 1637, main loop on time (3 stalls since start, worst 21.9s)` |
 
 - **2 s is the stall threshold, on purpose.** `MainLoopWatch.threshold` (#409) and `DaemonHealthCheck.warnFrom` are the same value so a warning here and a line in `starvation.log` mean the same lateness. Neither moves to Entity, which holds no logic; each is pinned at its boundary by its own tests. 10 s for a fail is five missed wake-ups, far past any timer coalescing, so only a main loop that is not running reaches it.
-- **A stall the daemon recovered from passes.** The line answers whether the daemon draws now; the count and the worst since start go in the detail, and the log has the rest.
+- **A stall the daemon recovered from passes once it has aged out of the last-60s window.** The line answers whether the main loop is answering now; the count and the worst since start go in the detail, and the log has the rest.
 - **A torn read is read again, never judged.** The daemon rewrites the line in place, so a read can land in the middle of a write. One that does not parse is read once more; one still unreadable skips rather than report a stall that did not happen.
 - **What it cannot see.** A daemon running as another user, or with another home directory, keeps `lyra.pid` in that home (the lock path ignores `XDG_CACHE_HOME`), so the line reads it as not running. A daemon from before #412 holds the lock but writes no heartbeat, so the line skips until it is restarted.
 
