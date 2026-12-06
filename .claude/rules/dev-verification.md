@@ -175,8 +175,11 @@ uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
 # KILL: one stopped just after `&` may not have exec'd `yes` yet, and a TERM
 # reaching it then is lost to the shell's trap reset. INT/TERM/HUP are
 # ignored between starting a burner and recording its pid, so a signal in
-# that gap cannot leave an unrecorded burner running — it is simply not
-# acted on until the pid is safely in the file.
+# that gap is discarded outright, not deferred — it leaves no unrecorded
+# burner running, but it also takes a second signal, sent once the pid is
+# safely in the file, to stop the drill. Each burner resets its own
+# disposition before exec, so a stray TERM/HUP reaching it later (outside
+# this script) still works, even though cleanup itself always uses KILL.
 (
   pids=$(mktemp -t lyra-burners) || exit 1
   trap 'xargs kill -KILL < "$pids" 2>/dev/null; rm -f "$pids"' EXIT
@@ -184,7 +187,7 @@ uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
   n=$((12 * $(sysctl -n hw.logicalcpu)))
   for _ in $(seq "$n"); do
     trap '' INT TERM HUP
-    yes > /dev/null &
+    (trap - INT TERM HUP; exec yes > /dev/null) &
     echo $! >> "$pids" || { kill -KILL $!; exit 1; }
     trap 'exit 130' INT TERM HUP
   done

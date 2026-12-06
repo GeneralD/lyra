@@ -9,8 +9,8 @@ import Foundation
 /// heartbeat, so this grows until the line fails, at 10 s. From 2 s, either now or within
 /// the heartbeat's last 60 s, the line warns. 2 s is the stall threshold of
 /// `starvation.log` (#409) on purpose, so a warning here and a line there mean the same
-/// lateness. A stall the daemon has recovered from passes, with the count and the worst
-/// since start in the detail.
+/// lateness. A stall the daemon has recovered from passes once it has aged out of that
+/// window, with the count and the worst since start in the detail.
 public struct DaemonHealthCheck {
     /// The lateness, now or within the last 60 s, at and above which the line warns.
     let warnFrom = 2.0
