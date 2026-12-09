@@ -183,7 +183,9 @@ uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
 # and a burner that a stray signal ends early stays in the pid file until
 # cleanup, so cleanup only kills pids still running as `yes` — this narrows
 # but does not guarantee safety against pid reuse: a pid reused by another
-# `yes` process before cleanup runs would still match and be killed.
+# `yes` process before cleanup runs would still match and be killed. It
+# also misses a recorded child when cleanup runs before its `exec`; the last
+# `pgrep` line is the remaining check for that case.
 (
   pids=$(mktemp -t lyra-burners) || exit 1
   trap 'comm -12 <(pgrep -x yes | sort) <(sort "$pids") | xargs kill -KILL 2>/dev/null; rm -f "$pids"' EXIT
