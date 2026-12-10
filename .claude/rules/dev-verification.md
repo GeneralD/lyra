@@ -169,7 +169,7 @@ uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
 # Saturate with 12 burners per logical core (#373 saw 11.6 to 23.4 per core)
 # and read the line every 30 s for 5 minutes. The 1-minute load needs about
 # 3.5 minutes to pass 11.6 per core; Ctrl-C once it has and Daemon reads WARN
-# or FAIL. The subshell stops the burners however it ends, and its pid file is
+# or FAIL. The subshell runs its cleanup however it ends, and its pid file is
 # new each run, so an old pid is never killed. No burner starts without a pid
 # file, and one whose pid cannot be recorded is stopped at once. The burners get
 # KILL: one stopped just after `&` may not have exec'd `yes` yet, and a TERM
