@@ -169,22 +169,19 @@ uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
 # Saturate with 12 burners per logical core (#373 saw 11.6 to 23.4 per core)
 # and read the line every 30 s for 5 minutes. The 1-minute load needs about
 # 3.5 minutes to pass 11.6 per core; Ctrl-C once it has and Daemon reads WARN
-# or FAIL. The subshell stops the burners however it ends, and its pid file is
-# new each run, so an old pid is never killed. No burner starts without a pid
-# file, and one whose pid cannot be recorded is stopped at once. The burners get
-# KILL: one stopped just after `&` may not have exec'd `yes` yet, and a TERM
-# reaching it then is lost to the shell's trap reset.
-(
-  pids=$(mktemp -t lyra-burners) || exit 1
-  trap 'xargs kill -KILL < "$pids" 2>/dev/null; rm -f "$pids"' EXIT
-  trap 'exit 130' INT TERM HUP
+# or FAIL. The drill is a shell of its own, so `$$` is that shell and `pkill -P`
+# stops its children and nobody else's. It keeps no pid file to record a burner
+# in, so there is no gap between starting one and knowing about it, and an
+# interrupt at any moment still reaches every burner. The burners get KILL: one
+# stopped just after `&` may not have exec'd `yes` yet, and a TERM reaching it
+# then is lost to the shell's trap reset.
+sh -c '
+  trap "pkill -KILL -P $$" EXIT
+  trap "exit 130" INT TERM HUP
   n=$((12 * $(sysctl -n hw.logicalcpu)))
-  for _ in $(seq "$n"); do
-    yes > /dev/null &
-    echo $! >> "$pids" || { kill -KILL $!; exit 1; }
-  done
+  for _ in $(seq "$n"); do yes > /dev/null & done
   for _ in $(seq 10); do sleep 30; uptime; .build/debug/lyra healthcheck | grep Daemon; done
-)
+'
 pgrep -x yes || echo "no burners left"
 ```
 
