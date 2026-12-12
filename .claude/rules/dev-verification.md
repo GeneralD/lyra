@@ -182,7 +182,9 @@ sh -c '
   for _ in $(seq "$n"); do yes > /dev/null & done
   for _ in $(seq 10); do sleep 30; uptime; .build/debug/lyra healthcheck | grep Daemon; done
 '
-pgrep -x yes || echo "no burners left"
+# A burner whose shell died without cleanup has been adopted by launchd (parent
+# pid 1), so this sees only leftovers, never another `yes` that is still wanted.
+pgrep -P 1 -x yes || echo "no burners left"
 ```
 
 Last, with the burners gone, cover the overlay with a full-screen app for two
