@@ -89,16 +89,20 @@ extension RippleState {
     nonisolated static let maximumExpiry: TimeInterval = 86_400
 
     /// A ripple's visible window after the cap and the degenerate-input rules.
-    /// NaN, zero, and negative windows become 0 (immediate expiry — matching
-    /// the old per-frame prune, which dropped `elapsed >= duration` on the
-    /// next frame); +infinity and oversized windows clamp to `maximumExpiry`.
+    /// Zero and negative windows become 0 (immediate expiry — the old per-frame
+    /// prune dropped `elapsed >= duration` on the next frame). NaN becomes 0
+    /// too: the old prune's `elapsed >= NaN` was always false, so it kept such
+    /// a ring forever — yet the draw path's `elapsed < NaN` was also false and
+    /// the ring was never rendered, so dropping it immediately changes nothing
+    /// visible and just keeps the list bounded. +infinity and oversized
+    /// windows clamp to `maximumExpiry`.
     nonisolated static func normalizedWindow(_ raw: TimeInterval) -> TimeInterval {
         guard !raw.isNaN, raw > 0 else { return 0 }
         return min(raw, maximumExpiry)
     }
 
-    /// The expiry sleep for a ripple's visible window, normalized so the
-    /// `Int` conversion can never trap.
+    /// The expiry sleep for a ripple's visible window — `normalizedWindow`
+    /// applied, so the `Int` conversion can never trap.
     nonisolated static func expiryDelay(for window: TimeInterval) -> Duration {
         .milliseconds(Int(normalizedWindow(window) * 1000))
     }
