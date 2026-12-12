@@ -10,7 +10,9 @@ import TestSupport
 /// cooperative thread, and the join then never returns — the full-suite hang caught
 /// in #349 steps 3–4, `reacquireAfterCleanup` parked in `waitUntilExit` with the
 /// child already reaped. The termination handler is a callback the test owns, so it
-/// is recorded into a `Collector` and awaited like any other spy.
+/// is recorded into a `Collector` and awaited like any other spy. Stdin is pinned to
+/// the null device so a child never inherits a pty that `withPseudoTTY` has swapped
+/// onto the test process's stdin (#386).
 struct LaunchedProcess {
     let process: Process
     private let exited: Collector<Void>
@@ -19,6 +21,7 @@ struct LaunchedProcess {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let exited = Collector<Void>()

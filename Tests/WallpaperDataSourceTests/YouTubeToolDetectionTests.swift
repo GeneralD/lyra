@@ -40,6 +40,7 @@ private struct LiveGateway: ProcessGateway {
         task.executableURL = URL(fileURLWithPath: executable)
         task.arguments = arguments
         let pipe = Pipe()
+        task.standardInput = FileHandle.nullDevice
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
         guard (try? task.run()) != nil else { return nil }

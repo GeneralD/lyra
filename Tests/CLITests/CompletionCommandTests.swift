@@ -29,6 +29,7 @@ struct CompletionCommandTests {
         let process = Process()
         process.executableURL = binaryURL()
         process.arguments = ["completion", "powershell"]
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
@@ -63,6 +64,7 @@ private func run(arguments: [String]) throws -> String {
     process.executableURL = binaryURL()
     process.arguments = arguments
     let pipe = Pipe()
+    process.standardInput = FileHandle.nullDevice
     process.standardOutput = pipe
     try process.run()
     process.waitUntilExit()
