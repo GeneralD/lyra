@@ -1016,7 +1016,10 @@ struct AppRouterTests {
         // suspended them rather than observing state that was never live.
         await rates.settle { ($0.last ?? 0) > 0 }
         ripplePresenter?.handleMouseLocation(CGPoint(x: 100, y: 100))
-        #expect(ripplePresenter?.isAnimating == true)
+        // The ripple rework (#421) removed the per-frame `isAnimating` flag:
+        // rings animate as composited layers, so the observable wiring surface
+        // is the occlusion hold itself. Baseline: not held.
+        #expect(ripplePresenter?.isOcclusionPaused == false)
         // The spectrum animates only while it has bars to draw (#375), and the
         // bar count comes from the length the View reports once it lays out.
         // No View lays out here, so the test reports one in its place.
@@ -1030,15 +1033,17 @@ struct AppRouterTests {
         await rates.settle { $0.last == 0 }
 
         #expect(player.rate == 0)
-        #expect(ripplePresenter?.isAnimating == false)
+        #expect(ripplePresenter?.isOcclusionPaused == true)
         #expect(spectrumPresenter?.isAnimating == false)
 
         // While still occluded, neither presenter's own per-frame input can
-        // flip `isAnimating` back on — proving the hold is actively enforced
-        // by AppRouter's wiring, not merely a one-shot side effect of the
-        // transition above.
+        // lift the hold — proving it is actively enforced by AppRouter's
+        // wiring, not merely a one-shot side effect of the transition above.
+        // For the ripple the proof is behavioral: a mouse move that would
+        // normally spawn a ring must spawn nothing while occluded.
+        let ripplesWhileOccluded = ripplePresenter?.rippleState?.ripples.count ?? 0
         ripplePresenter?.handleMouseLocation(CGPoint(x: 600, y: 400))
-        #expect(ripplePresenter?.isAnimating == false)
+        #expect((ripplePresenter?.rippleState?.ripples.count ?? 0) == ripplesWhileOccluded)
         driver.fire()
         #expect(spectrumPresenter?.isAnimating == false)
 
@@ -1049,7 +1054,7 @@ struct AppRouterTests {
 
         #expect((player.rate) > 0)
         ripplePresenter?.handleMouseLocation(CGPoint(x: 600, y: 400))
-        #expect(ripplePresenter?.isAnimating == true)
+        #expect(ripplePresenter?.isOcclusionPaused == false)
         #expect(await tickUntil(tick: { driver.fire() }, until: { spectrumPresenter?.isAnimating == true }))
 
         withExtendedLifetime(rateCancellable) {}

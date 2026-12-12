@@ -45,6 +45,7 @@ struct RipplePresenterTests {
         @Test("reflects interactor config when enabled")
         func enabledReflectsConfig() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -57,6 +58,7 @@ struct RipplePresenterTests {
         @Test("reflects interactor config when disabled")
         func disabledReflectsConfig() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: false))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -72,6 +74,7 @@ struct RipplePresenterTests {
         @Test("creates rippleState with interactor config")
         func createsRippleState() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, idle: 2.5))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -86,6 +89,7 @@ struct RipplePresenterTests {
         @Test("creates rippleState but skips mouse monitor when disabled")
         func createsStateWhenDisabled() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: false))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -101,6 +105,7 @@ struct RipplePresenterTests {
         @Test("stop then start rebuilds RippleState — the applied-config sentinel does not survive teardown")
         func restartAfterStopRebuildsState() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -127,6 +132,7 @@ struct RipplePresenterTests {
         @Test("delegates to rippleState")
         func idleDelegatesToState() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, idle: 0.05))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -153,6 +159,7 @@ struct RipplePresenterTests {
         func rippleConfigAccess() {
             let config = RippleStyle(enabled: true, duration: 2.0, idle: 5.0)
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: config)
                 $0.date = .init { fixedDate }
             } operation: {
@@ -167,6 +174,7 @@ struct RipplePresenterTests {
         @Test("isEnabled reflects ripple config")
         func isEnabledReflectsConfig() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: false))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -182,6 +190,7 @@ struct RipplePresenterTests {
         @Test("cleans up mouse monitor")
         func stopCleansUp() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -193,62 +202,43 @@ struct RipplePresenterTests {
         }
     }
 
-    @Suite("drawingContexts")
-    struct DrawCommands {
+    @Suite("rippleViewModels")
+    struct ViewModels {
         @MainActor
         @Test("returns empty when rippleState is nil")
         func emptyWithoutState() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor()
                 $0.date = .init { fixedDate }
             } operation: {
                 let presenter = RipplePresenter()
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 400, height: 300), now: Date())
-                #expect(commands.isEmpty)
+                let models = presenter.rippleViewModels(canvasHeight: 300)
+                #expect(models.isEmpty)
             }
         }
 
         @MainActor
-        @Test("returns commands for active ripples")
-        func commandsForActiveRipples() {
+        @Test("returns models for active ripples")
+        func modelsForActiveRipples() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { fixedDate }
             } operation: {
                 let presenter = RipplePresenter()
                 presenter.start()
 
-                // Trigger a ripple via mouse move
                 presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
                 presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
 
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 400, height: 300), now: fixedDate)
-                #expect(!commands.isEmpty, "Should have draw commands for active ripples")
-                #expect(commands.first!.rect.width >= 0)
-                #expect(commands.first!.color.alpha > 0)
-            }
-        }
-
-        @MainActor
-        @Test("expired ripples are excluded")
-        func expiredExcluded() {
-            withDependencies {
-                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 0.1))
-                $0.date = .init { fixedDate }
-            } operation: {
-                let presenter = RipplePresenter()
-                presenter.start()
-
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-
-                // Query far in the future — all ripples expired
-                let future = fixedDate.addingTimeInterval(10)
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 400, height: 300), now: future)
-                #expect(commands.isEmpty, "Expired ripples should not generate commands")
+                let models = presenter.rippleViewModels(canvasHeight: 300)
+                #expect(!models.isEmpty, "Should have view models for active ripples")
+                #expect(models.first!.radius == 60)
+                // A pointer ripple's animation runs exactly its visible window —
+                // the ring must finish expanding in the same instant the expiry
+                // task removes it (#421).
+                #expect(models.first!.duration == 2.0)
             }
         }
 
@@ -257,6 +247,7 @@ struct RipplePresenterTests {
         func gradientColorBase() {
             let config = RippleStyle(enabled: true, color: .gradient(["#FF0000", "#00FF00"]), duration: 2.0)
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: config)
                 $0.date = .init { fixedDate }
             } operation: {
@@ -266,18 +257,21 @@ struct RipplePresenterTests {
                 presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
                 presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
 
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 400, height: 300), now: fixedDate)
-                #expect(!commands.isEmpty)
-                #expect(commands.first!.color.alpha > 0)
+                let models = presenter.rippleViewModels(canvasHeight: 300)
+                #expect(!models.isEmpty)
+                // The hue-shifted red base stays in the red third of the wheel:
+                // hueShift jitters by at most 0.15 either way.
+                let hsb = models.first!.color.hsb
+                #expect(hsb.hue < 0.2 || hsb.hue > 0.8)
             }
         }
 
         @MainActor
-        @Test("screen origin offsets are applied to commands")
+        @Test("screen origin offsets and the y-flip are applied to positions")
         func screenOriginOffset() {
             let screenRect = CGRect(x: 100, y: 200, width: 1920, height: 1080)
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -287,41 +281,40 @@ struct RipplePresenterTests {
                 presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
                 presenter.rippleState?.update(screenPoint: CGPoint(x: 200, y: 300))
 
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 400, height: 400), now: fixedDate)
-                guard let cmd = commands.first else {
-                    #expect(Bool(false), "Should have at least one command")
+                let models = presenter.rippleViewModels(canvasHeight: 400)
+                guard let model = models.first else {
+                    #expect(Bool(false), "Should have at least one view model")
                     return
                 }
-                // center: x = 200 - 100 = 100, y = 400 - (300 - 200) = 300
-                let centerX = cmd.rect.midX
-                let centerY = cmd.rect.midY
-                #expect(abs(centerX - 100) < 1)
-                #expect(abs(centerY - 300) < 1)
+                // x = 200 - 100 = 100, y = 400 - (300 - 200) = 300
+                #expect(abs(model.position.x - 100) < 1)
+                #expect(abs(model.position.y - 300) < 1)
             }
         }
 
         @MainActor
-        @Test("circle shape is propagated to drawing context")
+        @Test("circle shape is propagated to the view model")
         func circleShapePropagated() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(
                     rippleConfig: .init(enabled: true, duration: 2.0, shape: .circle))
                 $0.date = .init { fixedDate }
             } operation: {
                 let presenter = RipplePresenter()
                 presenter.start()
+                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
                 presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 400, height: 300), now: fixedDate)
-                #expect(commands.first?.shape == .circle)
+                let models = presenter.rippleViewModels(canvasHeight: 300)
+                #expect(models.first?.shape == .circle)
             }
         }
 
         @MainActor
-        @Test("polygon shape is propagated to drawing context")
+        @Test("polygon shape is propagated to the view model")
         func polygonShapePropagated() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(
                     rippleConfig: .init(
                         enabled: true, duration: 2.0,
@@ -330,10 +323,10 @@ struct RipplePresenterTests {
             } operation: {
                 let presenter = RipplePresenter()
                 presenter.start()
+                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
                 presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 400, height: 300), now: fixedDate)
-                #expect(commands.first?.shape == .polygon(sides: 6, angle: 15))
+                let models = presenter.rippleViewModels(canvasHeight: 300)
+                #expect(models.first?.shape == .polygon(sides: 6, angle: 15))
             }
         }
     }
@@ -346,6 +339,7 @@ struct RipplePresenterTests {
         @Test("rejects point outside screenRect and clears mouseInScreen (#271)")
         func rejectsOutsidePoint() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -368,6 +362,7 @@ struct RipplePresenterTests {
         @Test("accepts point inside screenRect and spawns ripple (#271)")
         func acceptsInsidePoint() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -382,6 +377,7 @@ struct RipplePresenterTests {
         @Test("throttles samples arriving within 33 ms (#271)")
         func throttlesRapidSamples() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -405,6 +401,7 @@ struct RipplePresenterTests {
         @Test("hops onto the main actor and applies screen exclusion (#271)")
         func bridgesMonitorCallback() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { fixedDate }
             } operation: {
@@ -415,7 +412,6 @@ struct RipplePresenterTests {
                 presenter.start()
                 presenter.handleGlobalMouseMove()
                 #expect(presenter.rippleState?.ripples.isEmpty == true)
-                #expect(!presenter.isAnimating)
             }
         }
     }
@@ -473,7 +469,7 @@ struct RipplePresenterTests {
             let state = presenter.rippleState
             #expect(state != nil)
 
-            // Change only the color — a field read live in drawingContexts, never
+            // Change only the color — a field read live in rippleViewModels, never
             // frozen into RippleState. applyStyle must not rebuild, so the same
             // RippleState instance (and any live ripples it holds) survives the edit.
             interactor.rippleConfig = .init(enabled: true, color: .solid("#123456"), duration: 2.0)
@@ -491,7 +487,12 @@ struct RipplePresenterTests {
             let interactor = MutableStubWallpaperInteractor(
                 rippleConfig: .init(enabled: true, duration: 2.0, idle: 1.0))
             let config = FakeConfigInteractor()
-            let presenter = withDependencies {
+            // The whole exercise — not just construction — stays inside the
+            // dependency scope: spawning a ripple arms its clock-driven expiry
+            // by reading \.continuousClock at access time (#421), which would
+            // hit the unimplemented test clock outside the scope.
+            await withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = interactor
                 $0.configInteractor = config
                 $0.date = .init { clock.now }
@@ -499,205 +500,125 @@ struct RipplePresenterTests {
                 let presenter = RipplePresenter()
                 presenter.updateScreenRect(CGRect(x: 0, y: 0, width: 200, height: 200))
                 presenter.start()
-                return presenter
+                defer { presenter.stop() }
+
+                // Cursor moves inside the overlay: hover is active on the old state.
+                presenter.handleMouseLocation(CGPoint(x: 100, y: 100))
+
+                // A rebuild-triggering edit (duration change) replaces RippleState with
+                // a fresh instance whose cursor position starts at .zero. The hover flag
+                // must be cleared too, or idle() would spawn idle ripples at the screen
+                // origin until a real mouse move re-establishes the position.
+                interactor.rippleConfig = .init(enabled: true, duration: 3.0, idle: 1.0)
+                config.fire()
+                await flushMainQueue()
+
+                // Advance well past the idle interval and tick idle: with the hover flag
+                // cleared, nothing spawns. Without the F3 fix, an idle ripple would
+                // appear at the origin here.
+                presenter.idle()
+                clock.now = fixedDate.addingTimeInterval(5)
+                presenter.idle()
+
+                #expect(presenter.rippleState?.ripples.isEmpty == true)
             }
-
-            // Cursor moves inside the overlay: hover is active on the old state.
-            presenter.handleMouseLocation(CGPoint(x: 100, y: 100))
-
-            // A rebuild-triggering edit (duration change) replaces RippleState with
-            // a fresh instance whose cursor position starts at .zero. The hover flag
-            // must be cleared too, or idle() would spawn idle ripples at the screen
-            // origin until a real mouse move re-establishes the position.
-            interactor.rippleConfig = .init(enabled: true, duration: 3.0, idle: 1.0)
-            config.fire()
-            await flushMainQueue()
-
-            // Advance well past the idle interval and tick idle: with the hover flag
-            // cleared, nothing spawns. Without the F3 fix, an idle ripple would
-            // appear at the origin here.
-            presenter.idle()
-            clock.now = fixedDate.addingTimeInterval(5)
-            presenter.idle()
-
-            #expect(presenter.rippleState?.ripples.isEmpty == true)
-            presenter.stop()
         }
     }
 
     @Suite("setOcclusionPaused (#355)")
     struct SetOcclusionPaused {
         @MainActor
-        @Test("pausing stops the animation flag")
-        func pausingStopsAnimating() {
-            withDependencies {
-                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
-                $0.date = .init { fixedDate }
-            } operation: {
-                let presenter = RipplePresenter()
-                presenter.start()
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-                presenter.idle()
-                #expect(presenter.isAnimating)
-
-                presenter.setOcclusionPaused(true)
-                #expect(!presenter.isAnimating)
-            }
-        }
-
-        @MainActor
-        @Test("idle() while paused does not resurrect the animation flag")
+        @Test("idle() while paused spawns nothing")
         func idleWhilePausedStaysInert() {
+            let clock = MutableClock(now: fixedDate)
             withDependencies {
-                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
-                $0.date = .init { fixedDate }
+                $0.continuousClock = TestClock()
+                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0, idle: 0.5))
+                $0.date = .init { clock.now }
             } operation: {
-                let presenter = RipplePresenter()
+                let presenter = RipplePresenter(screenRect: CGRect(x: 0, y: 0, width: 1920, height: 1080))
                 presenter.start()
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-                presenter.idle()
-                #expect(presenter.isAnimating)
+                presenter.handleMouseLocation(CGPoint(x: 100, y: 100))
+                let countBefore = presenter.rippleState?.ripples.count ?? 0
 
                 presenter.setOcclusionPaused(true)
+                clock.now = fixedDate.addingTimeInterval(10)
                 presenter.idle()
                 presenter.idle()
-                #expect(!presenter.isAnimating)
+                #expect((presenter.rippleState?.ripples.count ?? 0) == countBefore)
             }
         }
 
         @MainActor
-        @Test("resuming lets idle() drive the animation flag again")
-        func resumingRestoresIdleTicks() {
+        @Test("resuming lets idle() spawn again")
+        func resumingRestoresIdleSpawns() {
+            let clock = MutableClock(now: fixedDate)
             withDependencies {
-                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
-                $0.date = .init { fixedDate }
+                $0.continuousClock = TestClock()
+                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0, idle: 0.5))
+                $0.date = .init { clock.now }
             } operation: {
-                let presenter = RipplePresenter()
+                let presenter = RipplePresenter(screenRect: CGRect(x: 0, y: 0, width: 1920, height: 1080))
                 presenter.start()
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-                presenter.idle()
-                #expect(presenter.isAnimating)
+                presenter.handleMouseLocation(CGPoint(x: 100, y: 100))
+                let countBefore = presenter.rippleState?.ripples.count ?? 0
 
                 presenter.setOcclusionPaused(true)
+                clock.now = fixedDate.addingTimeInterval(10)
                 presenter.idle()
-                #expect(!presenter.isAnimating)
+                #expect((presenter.rippleState?.ripples.count ?? 0) == countBefore)
 
                 presenter.setOcclusionPaused(false)
                 presenter.idle()
-                #expect(presenter.isAnimating)
+                #expect((presenter.rippleState?.ripples.count ?? 0) > countBefore)
             }
         }
 
         @MainActor
-        @Test("handleMouseLocation while paused does not resurrect the animation flag")
+        @Test("handleMouseLocation while paused spawns nothing")
         func handleMouseLocationWhilePausedStaysInert() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { fixedDate }
             } operation: {
                 let presenter = RipplePresenter(screenRect: CGRect(x: 0, y: 0, width: 1920, height: 1080))
                 presenter.start()
                 presenter.handleMouseLocation(CGPoint(x: 100, y: 100))
-                #expect(presenter.isAnimating)
                 let spawnedBeforePause = presenter.rippleState?.ripples.count ?? 0
 
                 presenter.setOcclusionPaused(true)
-                #expect(!presenter.isAnimating)
 
                 // The global mouse monitor is never detached on pause (#355), so
-                // a 40pt+ move that would normally spawn a ripple and flip
-                // isAnimating back on must instead be rejected outright while
-                // occluded.
+                // a 40pt+ move that would normally spawn a ripple must instead
+                // be rejected outright while occluded.
                 presenter.handleMouseLocation(CGPoint(x: 900, y: 900))
-                #expect(!presenter.isAnimating)
                 #expect((presenter.rippleState?.ripples.count ?? 0) == spawnedBeforePause)
             }
         }
 
         @MainActor
-        @Test("processMouseMove while paused does not resurrect the animation flag")
+        @Test("processMouseMove while paused spawns nothing")
         func processMouseMoveWhilePausedStaysInert() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { fixedDate }
             } operation: {
                 let presenter = RipplePresenter(screenRect: CGRect(x: 0, y: 0, width: 1920, height: 1080))
                 presenter.start()
                 presenter.processMouseMove(at: CGPoint(x: 100, y: 100), time: 1.0)
-                #expect(presenter.isAnimating)
+                let spawnedBeforePause = presenter.rippleState?.ripples.count ?? 0
+                #expect(spawnedBeforePause > 0)
 
                 presenter.setOcclusionPaused(true)
-                #expect(!presenter.isAnimating)
 
                 // Past the ~30 Hz throttle window so the sample is not dropped
                 // for timing reasons — it must be rejected because of the pause,
                 // reproducing the handleGlobalMouseMove → processMouseMove →
                 // handleMouseLocation path the global monitor actually drives.
                 presenter.processMouseMove(at: CGPoint(x: 900, y: 900), time: 2.0)
-                #expect(!presenter.isAnimating)
-            }
-        }
-    }
-
-    @Suite("isAnimating")
-    struct IsAnimating {
-        @MainActor
-        @Test("stays false while no ripple has been spawned")
-        func falseWhenNoRipples() {
-            withDependencies {
-                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true))
-                $0.date = .init { fixedDate }
-            } operation: {
-                let presenter = RipplePresenter()
-                presenter.start()
-                presenter.idle()
-                #expect(!presenter.isAnimating)
-            }
-        }
-
-        @MainActor
-        @Test("becomes true while a freshly spawned ripple is alive")
-        func trueWhileRippleAlive() {
-            withDependencies {
-                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 2.0))
-                $0.date = .init { fixedDate }
-            } operation: {
-                let presenter = RipplePresenter()
-                presenter.start()
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-                presenter.idle()
-                #expect(presenter.isAnimating)
-            }
-        }
-
-        @MainActor
-        @Test("returns to false once every ripple has expired")
-        func falseAfterExpiry() {
-            let clock = MutableClock(now: fixedDate)
-            withDependencies {
-                $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true, duration: 0.1))
-                $0.date = .init { clock.now }
-            } operation: {
-                let presenter = RipplePresenter()
-                presenter.start()
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
-                presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-                presenter.idle()
-                #expect(presenter.isAnimating)
-
-                // Advance well past the ripple's visible window; the next idle
-                // tick observes no live ripples and closes the animation gate.
-                // The pointer never re-entered the screen, so no new ripple is
-                // spawned — the prune must still drain the array so the *next*
-                // tick short-circuits without reading the clock (#258).
-                clock.now = fixedDate.addingTimeInterval(10)
-                presenter.idle()
-                #expect(!presenter.isAnimating)
-                #expect(presenter.rippleState?.ripples.isEmpty == true)
+                #expect((presenter.rippleState?.ripples.count ?? 0) == spawnedBeforePause)
             }
         }
     }
@@ -726,6 +647,7 @@ struct RipplePresenterTests {
             // RippleState, which would fall back to the live generator outside
             // it and record an issue.
             await withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: .init(enabled: true))
                 $0.configInteractor = FakeConfigInteractor()
                 $0.date = .init { fixedDate }

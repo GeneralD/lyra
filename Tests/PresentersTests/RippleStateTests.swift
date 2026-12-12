@@ -1,6 +1,7 @@
 import Dependencies
 import Domain
 import Foundation
+import TestSupport
 import Testing
 
 @testable import Presenters
@@ -26,6 +27,7 @@ struct RippleStateTests {
     func updateAddsRipple() {
         let clock = MutableClock()
         withDependencies {
+            $0.continuousClock = TestClock()
             $0.date = .init { clock.now }
         } operation: {
             let state = RippleState(config: RippleStyle(enabled: true))
@@ -40,6 +42,7 @@ struct RippleStateTests {
     func updateBelowThreshold() {
         let clock = MutableClock()
         withDependencies {
+            $0.continuousClock = TestClock()
             $0.date = .init { clock.now }
         } operation: {
             let state = RippleState(config: RippleStyle(enabled: true))
@@ -55,6 +58,7 @@ struct RippleStateTests {
     func updateDisabled() {
         let clock = MutableClock()
         withDependencies {
+            $0.continuousClock = TestClock()
             $0.date = .init { clock.now }
         } operation: {
             let state = RippleState(config: RippleStyle(enabled: false))
@@ -69,6 +73,7 @@ struct RippleStateTests {
     func idleDisabled() {
         let clock = MutableClock()
         withDependencies {
+            $0.continuousClock = TestClock()
             $0.date = .init { clock.now }
         } operation: {
             let state = RippleState(config: RippleStyle(enabled: false))
@@ -82,6 +87,7 @@ struct RippleStateTests {
     func idleZeroInterval() {
         let clock = MutableClock()
         withDependencies {
+            $0.continuousClock = TestClock()
             $0.date = .init { clock.now }
         } operation: {
             let state = RippleState(config: RippleStyle(enabled: true, idle: 0))
@@ -95,6 +101,7 @@ struct RippleStateTests {
     func idleAddsRipple() {
         let clock = MutableClock()
         withDependencies {
+            $0.continuousClock = TestClock()
             $0.date = .init { clock.now }
         } operation: {
             let state = RippleState(config: RippleStyle(enabled: true, idle: 0.01))
@@ -112,50 +119,69 @@ struct RippleStateTests {
     }
 
     @MainActor
-    @Test("cleanup removes pointer ripples at their visible window")
-    func cleanupRemovesExpiredPointerRipples() {
-        let clock = MutableClock()
-        withDependencies {
-            $0.date = .init { clock.now }
+    @Test("pointer ripple is removed by its own clock-driven expiry at duration")
+    func pointerRippleExpiresAtDuration() async {
+        let clock = RecordingClock(TestClock())
+        await withDependencies {
+            $0.continuousClock = clock
+            $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
         } operation: {
-            let state = RippleState(config: RippleStyle(enabled: true, duration: 0.01))
+            let state = RippleState(config: RippleStyle(enabled: true, duration: 2.0))
             state.update(screenPoint: CGPoint(x: 0, y: 0))
             state.update(screenPoint: CGPoint(x: 100, y: 100))
             #expect(state.ripples.count == 1)
 
-            // Older than duration, but still younger than duration * 3.
-            clock.advance(by: 0.02)
-
-            // Trigger cleanup via another update
-            state.update(screenPoint: CGPoint(x: 200, y: 200))
-
-            #expect(
-                state.ripples.count == 1,
-                "pointer ripples should not stay until the idle-ripple window"
-            )
-            #expect(state.ripples.first?.position == CGPoint(x: 200, y: 200))
+            // The spawn arms exactly one expiry sleep of the pointer window
+            // (duration, not duration * 3). Advancing past it drains the array
+            // without any further spawn or tick — the task drives itself (#421).
+            #expect(await clock.waitForSleeps(of: .milliseconds(2000), count: 1))
+            await clock.base.advance(by: clock.elapsing(.milliseconds(2000)))
+            #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(2000)))
+            #expect(state.ripples.isEmpty)
         }
     }
 
     @MainActor
-    @Test("pruneAndCheckLiveness drains the array once every ripple expires, without a new spawn")
-    func pruneAndCheckLivenessDrainsWithoutSpawn() {
-        let clock = MutableClock()
-        withDependencies {
-            $0.date = .init { clock.now }
+    @Test("idle ripple is removed by its own clock-driven expiry at duration times three")
+    func idleRippleExpiresAtTripleDuration() async {
+        let clock = RecordingClock(TestClock())
+        let dates = MutableClock()
+        await withDependencies {
+            $0.continuousClock = clock
+            $0.date = .init { dates.now }
         } operation: {
-            let state = RippleState(config: RippleStyle(enabled: true, duration: 0.01))
-            state.update(screenPoint: CGPoint(x: 0, y: 0))
-            state.update(screenPoint: CGPoint(x: 100, y: 100))
-            #expect(state.pruneAndCheckLiveness())
+            let state = RippleState(config: RippleStyle(enabled: true, duration: 2.0, idle: 0.01))
+            // First idle() only anchors the interval; the spawn lands on the
+            // next tick once `idle` seconds have passed on the date source.
+            state.idle()
+            dates.advance(by: 0.02)
+            state.idle()
+            #expect(state.ripples.contains { $0.idle })
 
-            // Age every ripple out of its window, then prune again *without*
-            // appending a new ripple — this is the pointer-left-screen path
-            // where `update`/`idle` never fire. The array must drain so a
-            // subsequent call short-circuits on the empty guard (#258).
-            clock.advance(by: 0.05)
-            #expect(!state.pruneAndCheckLiveness())
+            // The idle ripple's sleep must run for the tripled window — the
+            // same value the ring's animation duration is derived from, so the
+            // ring never vanishes mid-expansion.
+            #expect(await clock.waitForSleeps(of: .milliseconds(6000), count: 1))
+            await clock.base.advance(by: clock.elapsing(.milliseconds(6000)))
+            #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(6000)))
             #expect(state.ripples.isEmpty)
+        }
+    }
+
+    @MainActor
+    @Test("visibleWindow triples duration for idle ripples only")
+    func visibleWindowPerKind() {
+        withDependencies {
+            $0.continuousClock = TestClock()
+            $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
+        } operation: {
+            let state = RippleState(config: RippleStyle(enabled: true, duration: 2.0))
+            let pointer = RippleState.Ripple(
+                position: .zero, startTime: Date(timeIntervalSinceReferenceDate: 0), idle: false)
+            let idle = RippleState.Ripple(
+                position: .zero, startTime: Date(timeIntervalSinceReferenceDate: 0), idle: true)
+            #expect(state.visibleWindow(for: pointer) == 2.0)
+            #expect(state.visibleWindow(for: idle) == 6.0)
         }
     }
 

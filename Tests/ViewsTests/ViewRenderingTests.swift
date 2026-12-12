@@ -199,6 +199,7 @@ struct RippleViewRenderingTests {
     @Test("polygon ripple renders without crashing")
     func polygonRipple() {
         withDependencies {
+            $0.continuousClock = TestClock()
             $0.wallpaperInteractor = PolygonRippleInteractor()
             // Use real time so the seeded ripple's startTime is close to
             // TimelineView's current frame time and survives the elapsed-vs-duration filter.
@@ -211,9 +212,7 @@ struct RippleViewRenderingTests {
             #expect(presenter.rippleConfig.shape == .polygon(sides: 6, angle: 15))
             // Seed an active ripple so the Canvas drawing closure exercises stroke().
             presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 150))
-            #expect(
-                !presenter.drawingContexts(canvasSize: CGSize(width: 400, height: 300), now: Date())
-                    .isEmpty)
+            #expect(!presenter.rippleViewModels(canvasHeight: 300).isEmpty)
             render(RippleView(presenter: presenter), size: CGSize(width: 400, height: 300))
         }
     }
@@ -221,6 +220,7 @@ struct RippleViewRenderingTests {
     @Test("circle ripple stroke executes for active ripples")
     func circleRippleStrokeRuns() {
         withDependencies {
+            $0.continuousClock = TestClock()
             $0.wallpaperInteractor = EnabledRippleInteractor()
             $0.date = .init(Date.init)
         } operation: {
@@ -229,15 +229,13 @@ struct RippleViewRenderingTests {
             defer { presenter.stop() }
 
             presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
-            #expect(
-                !presenter.drawingContexts(canvasSize: CGSize(width: 400, height: 300), now: Date())
-                    .isEmpty)
+            #expect(!presenter.rippleViewModels(canvasHeight: 300).isEmpty)
             render(RippleView(presenter: presenter), size: CGSize(width: 400, height: 300))
         }
     }
 }
 
-// MARK: - ripplePath geometry
+// MARK: - RippleRingShape geometry
 
 private func collectedPoints(_ path: Path) -> [CGPoint] {
     var points: [CGPoint] = []
@@ -258,20 +256,20 @@ private func approxEqual(_ a: CGPoint, _ b: CGPoint, tolerance: Double = 1e-6) -
     abs(a.x - b.x) < tolerance && abs(a.y - b.y) < tolerance
 }
 
-@Suite("ripplePath geometry")
-struct RipplePathGeometryTests {
+@Suite("RippleRingShape geometry")
+struct RippleRingShapeGeometryTests {
     private let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
 
     @Test("circle path encloses the given rect as an ellipse")
     func circleBounds() {
-        let path = ripplePath(in: rect, shape: .circle)
+        let path = RippleRingShape(shape: .circle).path(in: rect)
         // SwiftUI's Path(ellipseIn:) exposes its bounds equal to the input rect.
         #expect(path.boundingRect == rect)
     }
 
     @Test("triangle has 3 distinct vertices, top vertex straight up")
     func triangleVertices() {
-        let path = ripplePath(in: rect, shape: .polygon(sides: 3, angle: 0))
+        let path = RippleRingShape(shape: .polygon(sides: 3, angle: 0)).path(in: rect)
         let points = collectedPoints(path)
         #expect(points.count == 3)
         // angle = 0 => first vertex is straight up at (midX, midY - radius).
@@ -282,7 +280,7 @@ struct RipplePathGeometryTests {
 
     @Test("square at angle=0 forms a diamond (vertices on axes)")
     func squareDiamondVertices() {
-        let path = ripplePath(in: rect, shape: .polygon(sides: 4, angle: 0))
+        let path = RippleRingShape(shape: .polygon(sides: 4, angle: 0)).path(in: rect)
         let points = collectedPoints(path)
         #expect(points.count == 4)
         let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -296,7 +294,7 @@ struct RipplePathGeometryTests {
 
     @Test("square at angle=45 forms an axis-aligned square")
     func squareRotated45() {
-        let path = ripplePath(in: rect, shape: .polygon(sides: 4, angle: 45))
+        let path = RippleRingShape(shape: .polygon(sides: 4, angle: 45)).path(in: rect)
         let points = collectedPoints(path)
         #expect(points.count == 4)
         let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -310,7 +308,7 @@ struct RipplePathGeometryTests {
 
     @Test("hexagon has 6 vertices on circumscribed circle")
     func hexagonOnCircle() {
-        let path = ripplePath(in: rect, shape: .polygon(sides: 6, angle: 0))
+        let path = RippleRingShape(shape: .polygon(sides: 6, angle: 0)).path(in: rect)
         let points = collectedPoints(path)
         #expect(points.count == 6)
         let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -323,14 +321,14 @@ struct RipplePathGeometryTests {
 
     @Test("polygon with sides below minimum falls back to circle")
     func tooFewSidesFallsBack() {
-        let circlePath = ripplePath(in: rect, shape: .circle)
-        let fallback = ripplePath(in: rect, shape: .polygon(sides: 0, angle: 0))
+        let circlePath = RippleRingShape(shape: .circle).path(in: rect)
+        let fallback = RippleRingShape(shape: .polygon(sides: 0, angle: 0)).path(in: rect)
         #expect(fallback.boundingRect == circlePath.boundingRect)
     }
 
     @Test("polygon with sides above maximum is clamped to maximum")
     func tooManySidesClamped() {
-        let path = ripplePath(in: rect, shape: .polygon(sides: 10_000, angle: 0))
+        let path = RippleRingShape(shape: .polygon(sides: 10_000, angle: 0)).path(in: rect)
         let points = collectedPoints(path)
         #expect(points.count == RippleShape.maximumPolygonSides)
     }
