@@ -573,7 +573,8 @@ let package = Package(
 
         // Shared, test-only support code (#349). A regular target so several test targets
         // can import it — SwiftPM test targets are independent modules and cannot see each
-        // other's sources. Keep it framework-light (Foundation + Combine only); no Testing import.
+        // other's sources. Keep it framework-light (Foundation + Combine + Observation
+        // only); no Testing import.
         .target(
             name: "TestSupport",
             dependencies: [],

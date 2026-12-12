@@ -19,7 +19,7 @@ private final class MutableClock: @unchecked Sendable {
     }
 }
 
-@Suite("RippleState")
+@Suite("RippleState", .timeLimit(.minutes(1)))
 struct RippleStateTests {
 
     @MainActor
@@ -137,6 +137,10 @@ struct RippleStateTests {
             #expect(await clock.waitForSleeps(of: .milliseconds(2000), count: 1))
             await clock.base.advance(by: clock.elapsing(.milliseconds(2000)))
             #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(2000)))
+            // The ended sleep is on record before the expiry task hops back to the
+            // main actor to remove the ripple — wait on the removal itself, not on
+            // the timer outcome (#421 review).
+            await settle { state.ripples.isEmpty }
             #expect(state.ripples.isEmpty)
         }
     }
@@ -164,6 +168,7 @@ struct RippleStateTests {
             #expect(await clock.waitForSleeps(of: .milliseconds(6000), count: 1))
             await clock.base.advance(by: clock.elapsing(.milliseconds(6000)))
             #expect(await clock.waitForNoPendingSleeps(of: .milliseconds(6000)))
+            await settle { state.ripples.isEmpty }
             #expect(state.ripples.isEmpty)
         }
     }
