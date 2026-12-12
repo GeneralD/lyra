@@ -579,6 +579,43 @@ struct RipplePresenterTests {
         }
 
         @MainActor
+        @Test("a rebuilt RippleState expires ripples on the injected clock, not the default one (#421)")
+        func rebuiltStateKeepsDependencyContext() async {
+            let clock = RecordingClock(TestClock())
+            let interactor = MutableStubWallpaperInteractor(
+                rippleConfig: .init(enabled: true, duration: 2.0))
+            let config = FakeConfigInteractor()
+            // Construction and start() stay inside the scope so the presenter is
+            // built with these dependencies; the rebuild below deliberately runs
+            // outside it, like the live appStyleChanges sink does.
+            let presenter = withDependencies {
+                $0.continuousClock = clock
+                $0.wallpaperInteractor = interactor
+                $0.configInteractor = config
+                $0.date = .init { fixedDate }
+            } operation: {
+                let presenter = RipplePresenter()
+                presenter.start()
+                return presenter
+            }
+            defer { presenter.stop() }
+
+            let stateBefore = presenter.rippleState
+            interactor.rippleConfig = .init(enabled: true, duration: 3.0)
+            config.fire()
+            await flushMainQueue()
+            #expect(presenter.rippleState !== stateBefore)
+
+            presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
+            presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
+
+            // The rebuilt state's expiry must sleep on the injected RecordingClock —
+            // under the process default the RecordingClock never sees this sleep
+            // (and the unimplemented test clock fails instead).
+            #expect(await clock.waitForSleeps(of: .milliseconds(3000), count: 1))
+        }
+
+        @MainActor
         @Test("a rebuild ping clears the hover flag so idle ripples don't spawn at the origin (#41 PR3 review, F3)")
         func rebuildPingClearsHoverState() async {
             let clock = MutableClock(now: fixedDate)
