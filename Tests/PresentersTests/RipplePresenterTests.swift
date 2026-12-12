@@ -36,7 +36,7 @@ private let fixedDate = Date(timeIntervalSinceReferenceDate: 0)
 
 // MARK: - Tests
 
-@Suite("RipplePresenter")
+@Suite("RipplePresenter", .timeLimit(.minutes(1)))
 struct RipplePresenterTests {
 
     @Suite("isEnabled")
@@ -478,6 +478,75 @@ struct RipplePresenterTests {
 
             #expect(presenter.rippleState === state)
             presenter.stop()
+        }
+
+        @MainActor
+        @Test("a config ping that changes only a live-read field republishes without rebuilding RippleState (#421)")
+        func liveFieldPingRepublishes() async {
+            let interactor = MutableStubWallpaperInteractor(
+                rippleConfig: .init(enabled: true, duration: 2.0))
+            let config = FakeConfigInteractor()
+            // The whole exercise stays inside the scope: spawning a ripple reads
+            // \.continuousClock at access time for its expiry task (#421).
+            await withDependencies {
+                $0.continuousClock = TestClock()
+                $0.wallpaperInteractor = interactor
+                $0.configInteractor = config
+                $0.date = .init { fixedDate }
+            } operation: {
+                let presenter = RipplePresenter()
+                presenter.start()
+                defer { presenter.stop() }
+
+                presenter.rippleState?.update(screenPoint: CGPoint(x: 0, y: 0))
+                presenter.rippleState?.update(screenPoint: CGPoint(x: 100, y: 100))
+                let state = presenter.rippleState
+                let idsBefore = presenter.rippleViewModels(canvasHeight: 300).map(\.id)
+                let colorBefore = presenter.rippleViewModels(canvasHeight: 300).first?.color
+
+                let republished = Collector<Void>()
+                let cancellable = presenter.objectWillChange.sink { republished.append(()) }
+                defer { cancellable.cancel() }
+
+                // A live-only edit keeps the same RippleState, but the rings it
+                // already holds must still be repainted — the per-frame TimelineView
+                // repaint that used to cover this is gone (#421).
+                interactor.rippleConfig = .init(enabled: true, color: .solid("#123456"), duration: 2.0)
+                config.fire()
+                await republished.waitForCount(1)
+
+                #expect(presenter.rippleState === state)
+                #expect(presenter.rippleViewModels(canvasHeight: 300).map(\.id) == idsBefore)
+                #expect(presenter.rippleViewModels(canvasHeight: 300).first?.color != colorBefore)
+            }
+        }
+
+        @MainActor
+        @Test("a config ping with an identical style republishes nothing")
+        func identicalConfigPingStaysQuiet() async {
+            let interactor = MutableStubWallpaperInteractor(
+                rippleConfig: .init(enabled: true, duration: 2.0))
+            let config = FakeConfigInteractor()
+            let presenter = withDependencies {
+                $0.continuousClock = TestClock()
+                $0.wallpaperInteractor = interactor
+                $0.configInteractor = config
+                $0.date = .init { fixedDate }
+            } operation: {
+                let presenter = RipplePresenter()
+                presenter.start()
+                return presenter
+            }
+            defer { presenter.stop() }
+
+            let republished = Collector<Void>()
+            let cancellable = presenter.objectWillChange.sink { republished.append(()) }
+            defer { cancellable.cancel() }
+
+            config.fire()
+            await flushMainQueue()
+
+            #expect(republished.count == 0)
         }
 
         @MainActor

@@ -144,7 +144,11 @@ public final class RipplePresenter: ObservableObject {
     /// each `appStyleChanges` ping. `RippleState` freezes enabled/idle/duration at
     /// construction, so it is rebuilt only when one of those changes — never on an
     /// unrelated edit, which would wipe live ripples (color/radius/shape are read
-    /// live in `rippleViewModels`). The global mouse monitor is attached/detached
+    /// live in `rippleViewModels`). A change confined to those live-read fields
+    /// rebuilds nothing but still republishes via `objectWillChange`: each ring is
+    /// now a static layer (#421), so nothing else re-reads the view models and the
+    /// rings already on screen would keep the old style until the next spawn. The
+    /// global mouse monitor is attached/detached
     /// only when `enabled` flips, so a disabled ripple installs none and a re-enable
     /// never double-registers.
     private func applyStyle() {
@@ -165,6 +169,14 @@ public final class RipplePresenter: ObservableObject {
             // until a new mouse move re-establishes the position (#41 PR3 review,
             // F3). A real mouse move re-sets both together.
             mouseInScreen = false
+        } else if previous != nil,
+            previous!.color != config.color
+                || previous!.radius != config.radius
+                || previous!.shape != config.shape
+        {
+            // Live-read fields changed: RippleState stays, but `RippleView` must
+            // re-render the rings already on screen with the new view models.
+            objectWillChange.send()
         }
 
         guard previous?.enabled != config.enabled else { return }
