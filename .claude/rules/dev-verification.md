@@ -153,17 +153,34 @@ timer really falls behind on a saturated machine, or that it does not on a
 healthy one. This drill does. It saturates the whole machine, so run it only
 when the user has agreed to that, and stop the burners however it ends.
 
-In Terminal A, start the daemon at the priority the #373 daemon had (no
-`ProcessType`, main thread at 20) instead of step 3's plain run:
+Instead of step 3's plain run, start the daemon the way the #373 daemon ran: as
+a launchd job with no `ProcessType`, which gets launchd's light resource limits.
+`taskpolicy -c utility` is not a substitute. It also puts the main thread at 20,
+but on 2026-12-12 a daemon started that way kept its 2 s timer on time at a
+1-minute load of 293 on 10 cores, while the same build as a launchd job with no
+`ProcessType` fell 11 s behind at 344 (#377). The job has no `KeepAlive`, so
+`bootout` keeps it down.
 
 ```sh
-taskpolicy -c utility .build/debug/lyra daemon
+plist="$(mktemp -d)/dev.lyra.drill.plist"
+cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.lyra.drill</string>
+  <key>ProgramArguments</key>
+  <array><string>$PWD/.build/debug/lyra</string><string>daemon</string></array>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+EOF
+launchctl bootstrap "gui/$(id -u)" "$plist"
 ```
 
-Then in Terminal B:
+Then, once the daemon has run for a minute (its start-up can be late on its own):
 
 ```sh
-ps -M -p "$(pgrep -nx lyra)" | head -3      # main thread priority should read 20
+ps -M -p "$(pgrep -f "$PWD/.build/debug/lyra daemon")" | head -3   # main thread priority should read 20
 uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
 
 # Saturate with 12 burners per logical core (#373 saw 11.6 to 23.4 per core)
@@ -190,9 +207,16 @@ pgrep -P 1 -x yes || echo "no burners left"
 Last, with the burners gone, cover the overlay with a full-screen app for two
 minutes (the occlusion pause, #355, and App Nap may coalesce timers) and run
 `.build/debug/lyra healthcheck` from a terminal on another space: `Daemon`
-should still pass. Paste three `Daemon` lines into the PR, each with the
-`uptime` before it: the usual load, the last one under saturation, and the
-full-screen one.
+should still pass. Other jobs keep the load up after the burners stop, and a
+WARN while it is still high is that load, not the full-screen app: the
+`starvation.log` line for the stall carries the load to tell them apart. Paste
+three `Daemon` lines into the PR, each with the `uptime` before it: the usual
+load, the last one under saturation, and the full-screen one. Then stop the job
+in place of step 5's Ctrl-C:
+
+```sh
+launchctl bootout "gui/$(id -u)/dev.lyra.drill"
+```
 
 ### After verification — stop and restore
 
