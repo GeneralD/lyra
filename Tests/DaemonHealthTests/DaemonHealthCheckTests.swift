@@ -101,6 +101,8 @@ struct DaemonHealthCheckTests {
             ("1637", "no heartbeat yet (pid 1637)"),
             ("", "no heartbeat yet"),
             ("0\n", "no heartbeat yet"),
+            // A pid is an Int32 on this system, so a larger number is no pid.
+            ("2147483648\n", "no heartbeat yet"),
         ])
     func noHeartbeat(_ contents: String, _ detail: String) async {
         let result = await check([contents]).healthCheck()
@@ -116,22 +118,22 @@ struct DaemonHealthCheckTests {
         let result = await check(["1637\nv1 00001", contents(beat())], now: 100, calls: calls).healthCheck()
 
         #expect(result.status == .pass)
-        #expect(calls.values == ["uptime", "lock", "lock"])
+        #expect(calls.values == ["uptime", "lock", "lock", "uptime"])
     }
 
-    @Test("a whole heartbeat is read once, after the clock")
+    @Test("a whole heartbeat is read once, between two reads of the clock")
     func readOnce() async {
         let calls = Collector<String>()
 
         _ = await check([contents(beat()), nil], now: 100, calls: calls).healthCheck()
 
-        #expect(calls.values == ["uptime", "lock"])
+        #expect(calls.values == ["uptime", "lock", "uptime"])
     }
 
-    @Test("a pause of this process between its two reads never fails a daemon that kept writing")
+    @Test("a pause of this process between its reads never fails a daemon that kept writing")
     func pauseBetweenReads() async {
-        // The first read happens at 100. This process is then held up for 15 s, and the
-        // daemon, still on time, rewrites its heartbeat meanwhile.
+        // The first clock read happens at 100. This process is then held up for 15 s, and
+        // the daemon, still on time, rewrites its heartbeat meanwhile.
         let reads = Collector<String>()
         let time: @Sendable () -> Double = { reads.values.count > 1 ? 115 : 100 }
         let paused = DaemonHealthCheck(
@@ -149,6 +151,33 @@ struct DaemonHealthCheckTests {
         #expect(result.status == .pass)
     }
 
+    @Test("a pause of this process after the first clock read never passes a daemon that stopped")
+    func pauseBeforeLockRead() async {
+        // The clock reads 100, this process is held up until 115, and the daemon stopped
+        // writing at 101: newer than the first read, yet 12 s past its next wake-up. The
+        // clock read after the lock shows it, and the second try judges it alone.
+        let calls = Collector<String>()
+
+        let result = await check([contents(beat(uptime: 101))], clock: [100, 115], calls: calls)
+            .healthCheck()
+
+        #expect(result.status == .fail)
+        #expect(result.detail == "pid 1637, main loop is 12.0s late (last heartbeat 14.0s ago)")
+        #expect(calls.values == ["uptime", "lock", "uptime", "uptime", "lock", "uptime"])
+    }
+
+    @Test("held up across a limit on both tries, the line skips as inconclusive")
+    func heldUpTwice() async {
+        // The daemon rewrites its heartbeat between the tries (101, then 130), and each try
+        // reads the clock on both sides of a limit.
+        let result = await check(
+            [contents(beat(uptime: 101)), contents(beat(uptime: 130))], clock: [100, 115, 116, 145]
+        ).healthCheck()
+
+        #expect(result.status == .skip)
+        #expect(result.detail == "inconclusive, this check was held up 29.0s (pid 1637)")
+    }
+
     @Test(
         "a heartbeat still unreadable on the second read skips rather than guess a verdict",
         arguments: [
@@ -158,6 +187,7 @@ struct DaemonHealthCheckTests {
             // No process has a pid of 0 or below, so a whole heartbeat under one is not judged.
             ("0\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
             ("-1\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
+            ("2147483648\n" + HeartbeatCodec().encoded(beat()), "unreadable heartbeat"),
         ])
     func unreadable(_ contents: String, _ detail: String) async {
         let calls = Collector<String>()
@@ -200,10 +230,18 @@ struct DaemonHealthCheckTests {
         #expect(check([nil]).serviceName == "Daemon")
     }
 
-    /// A check that answers `reads` in turn (the last one again once they run out), records
-    /// each lock read and clock read in `calls`, and reads `now` as the uptime.
+    /// A check whose clock stands still at `now`.
     private func check(
         _ reads: [String?], now: Double = 100, calls: Collector<String> = Collector()
+    ) -> DaemonHealthCheck {
+        check(reads, clock: [now], calls: calls)
+    }
+
+    /// A check that answers `reads` in turn (the last one again once they run out), reads
+    /// `clock` in turn the same way as the uptime, and records each lock read and clock read
+    /// in `calls`.
+    private func check(
+        _ reads: [String?], clock: [Double], calls: Collector<String> = Collector()
     ) -> DaemonHealthCheck {
         DaemonHealthCheck(
             lockContents: {
@@ -212,8 +250,9 @@ struct DaemonHealthCheckTests {
                 return reads[min(index, reads.count - 1)]
             },
             uptime: {
+                let index = calls.values.filter { $0 == "uptime" }.count
                 calls.append("uptime")
-                return now
+                return clock[min(index, clock.count - 1)]
             })
     }
 }

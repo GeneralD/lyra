@@ -9,8 +9,8 @@ import Foundation
 /// heartbeat, so this grows until the line fails, at 10 s. From 2 s, either now or within
 /// the heartbeat's last 60 s, the line warns. 2 s is the stall threshold of
 /// `starvation.log` (#409) on purpose, so a warning here and a line there mean the same
-/// lateness. A stall the daemon has recovered from passes, with the count and the worst
-/// since start in the detail.
+/// lateness. A stall the daemon recovered from passes once it has left that 60 s window, with
+/// the count and the worst since start in the detail.
 public struct DaemonHealthCheck {
     /// The lateness, now or within the last 60 s, at and above which the line warns.
     let warnFrom = 2.0
@@ -35,21 +35,52 @@ public struct DaemonHealthCheck {
 extension DaemonHealthCheck: HealthCheckable {
     public var serviceName: String { "Daemon" }
 
-    /// The clock is read before the lock file, so a pause of this process between the two
-    /// reads makes the heartbeat look newer, never older: a daemon that answers is never
-    /// failed for the time this process itself was held up.
+    /// The lock file is read between two reads of the clock, so the heartbeat's age when the
+    /// file was read lies between the ages the two give. When both give the same verdict, it
+    /// holds whenever in between the file was read, so a pause of this process on either side
+    /// can neither fail a daemon that answers nor pass one that stopped. When they differ,
+    /// this process was held up across a limit, and the check tries once more.
     public func healthCheck() async -> HealthCheckResult {
-        let now = uptime()
+        guard case .settled(let result) = bracketed else { return secondTry }
+        return result
+    }
+
+    /// The try after one that straddled a limit: its verdict if this one settles, a skip if
+    /// this process was held up across a limit again.
+    private var secondTry: HealthCheckResult {
+        switch bracketed {
+        case .settled(let result): result
+        case .straddled(let pid, let heldUp):
+            HealthCheckResult(
+                status: .skip, detail: "inconclusive, this check was held up \(seconds(heldUp))" + suffix(pid))
+        }
+    }
+
+    /// One try: the clock, the lock file, and the clock again when there is a heartbeat to
+    /// judge.
+    private var bracketed: Bracketed {
+        let before = uptime()
         return switch settledReading {
         case .notRunning:
-            HealthCheckResult(status: .skip, detail: "not running")
+            .settled(HealthCheckResult(status: .skip, detail: "not running"))
         case .noHeartbeat(let pid):
-            HealthCheckResult(status: .skip, detail: "no heartbeat yet" + suffix(pid))
+            .settled(HealthCheckResult(status: .skip, detail: "no heartbeat yet" + suffix(pid)))
         case .unreadable(let pid):
-            HealthCheckResult(status: .skip, detail: "unreadable heartbeat" + suffix(pid))
+            .settled(HealthCheckResult(status: .skip, detail: "unreadable heartbeat" + suffix(pid)))
         case .beating(let pid, let heartbeat):
-            verdict(pid: pid, heartbeat: heartbeat, now: now)
+            judged(pid: pid, heartbeat: heartbeat, between: before, and: uptime())
         }
+    }
+
+    /// The verdict from the earlier clock read when the later one agrees with it, so the
+    /// numbers in the detail never overstate the lateness.
+    private func judged(pid: Int, heartbeat: DaemonHeartbeat, between before: Double, and after: Double)
+        -> Bracketed
+    {
+        let early = verdict(pid: pid, heartbeat: heartbeat, now: before)
+        let late = verdict(pid: pid, heartbeat: heartbeat, now: after)
+        guard early.status == late.status else { return .straddled(pid: pid, heldUp: after - before) }
+        return .settled(early)
     }
 
     /// The lock file's reading, taken once more when the first catches the daemon halfway
@@ -63,7 +94,7 @@ extension DaemonHealthCheck: HealthCheckable {
     private func reading(_ contents: String?) -> LockReading {
         guard let contents else { return .notRunning }
         let lines = contents.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let pid = lines.first.flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+        let pid = lines.first.flatMap { Int32($0) }.flatMap { $0 > 0 ? Int($0) : nil }
         guard lines.count > 1, !lines[1].isEmpty else { return .noHeartbeat(pid: pid) }
         guard let pid, let heartbeat = codec.decoded(lines[1]) else { return .unreadable(pid: pid) }
         return .beating(pid: pid, heartbeat)
@@ -113,4 +144,11 @@ private enum LockReading {
     case noHeartbeat(pid: Int?)
     case unreadable(pid: Int?)
     case beating(pid: Int, DaemonHeartbeat)
+}
+
+/// One try's outcome: a verdict both clock reads agree on, or a lock read that a pause of
+/// this process straddled across a limit.
+private enum Bracketed {
+    case settled(HealthCheckResult)
+    case straddled(pid: Int, heldUp: Double)
 }
