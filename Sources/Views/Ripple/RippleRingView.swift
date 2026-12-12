@@ -15,20 +15,8 @@ import SwiftUI
 @MainActor
 public struct RippleRingView: View {
     let model: RipplePresenter.RippleViewModel
+    private let curves = RippleRingCurves()
     @State private var expanded = false
-
-    /// Scale tween: the Canvas's radius eased `1 - (1-t)²`, and this cubic
-    /// bezier is exactly that quadratic (max error ~1e-15 over t in (0,1)).
-    private static func scaleCurve(duration: Double) -> Animation {
-        .timingCurve(1.0 / 3, 2.0 / 3, 2.0 / 3, 1, duration: duration)
-    }
-
-    /// Opacity tween: cubic bezier fitted to minimize the worst-case error
-    /// against the Canvas's `pow(1-t, 0.6)` alpha (max error 0.0011 over t in
-    /// (0,1)).
-    private static func opacityCurve(duration: Double) -> Animation {
-        .timingCurve(0.887, 0.527, 1.0, 0.896, duration: duration)
-    }
 
     public init(model: RipplePresenter.RippleViewModel) {
         self.model = model
@@ -44,9 +32,9 @@ public struct RippleRingView: View {
             )
             .frame(width: model.radius * 2, height: model.radius * 2)
             .scaleEffect(expanded ? 1 : 0.05)
-            .animation(Self.scaleCurve(duration: model.duration), value: expanded)
+            .animation(curves.scale(duration: model.duration), value: expanded)
             .opacity(expanded ? 0 : 1)
-            .animation(Self.opacityCurve(duration: model.duration), value: expanded)
+            .animation(curves.opacity(duration: model.duration), value: expanded)
             .position(model.position)
             .onAppear { expanded = true }
             .accessibilityIdentifier("ripple-ring")
