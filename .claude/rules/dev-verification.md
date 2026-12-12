@@ -143,7 +143,56 @@ thread rewrites on start and every 2 s,
 does not change while the daemon is alive means the main thread is not running
 at this moment. A line read while no process holds the lock is left over from
 a daemon that died, not a current reading; a new daemon empties the file when it
-takes the lock.
+takes the lock. `.build/debug/lyra healthcheck` reads it for you: its `Daemon`
+line (#413) warns from 2 s late and fails from 10 s.
+
+### Starvation drill — the `Daemon` line under saturation (#413)
+
+Tests fix the lock contents and the clock, so they cannot show that the 2 s
+timer really falls behind on a saturated machine, or that it does not on a
+healthy one. This drill does. It saturates the whole machine, so run it only
+when the user has agreed to that, and stop the burners however it ends.
+
+In Terminal A, start the daemon at the priority the #373 daemon had (no
+`ProcessType`, main thread at 20) instead of step 3's plain run:
+
+```sh
+taskpolicy -c utility .build/debug/lyra daemon
+```
+
+Then in Terminal B:
+
+```sh
+ps -M -p "$(pgrep -nx lyra)" | head -3      # main thread priority should read 20
+uptime && .build/debug/lyra healthcheck     # usual load: Daemon PASS
+
+# Saturate with 12 burners per logical core (#373 saw 11.6 to 23.4 per core)
+# and read the line every 30 s for 5 minutes. The 1-minute load needs about
+# 3.5 minutes to pass 11.6 per core; Ctrl-C once it has and Daemon reads WARN
+# or FAIL. The drill is a shell of its own, so `$$` is that shell and `pkill -P`
+# stops its children and nobody else's. It keeps no pid file to record a burner
+# in, so there is no gap between starting one and knowing about it, and an
+# interrupt at any moment still reaches every burner. The burners get KILL: one
+# stopped just after `&` may not have exec'd `yes` yet, and a TERM reaching it
+# then is lost to the shell's trap reset.
+sh -c '
+  trap "pkill -KILL -P $$" EXIT
+  trap "exit 130" INT TERM HUP
+  n=$((12 * $(sysctl -n hw.logicalcpu)))
+  for _ in $(seq "$n"); do yes > /dev/null & done
+  for _ in $(seq 10); do sleep 30; uptime; .build/debug/lyra healthcheck | grep Daemon; done
+'
+# A burner whose shell died without cleanup has been adopted by launchd (parent
+# pid 1), so this sees only leftovers, never another `yes` that is still wanted.
+pgrep -P 1 -x yes || echo "no burners left"
+```
+
+Last, with the burners gone, cover the overlay with a full-screen app for two
+minutes (the occlusion pause, #355, and App Nap may coalesce timers) and run
+`.build/debug/lyra healthcheck` from a terminal on another space: `Daemon`
+should still pass. Paste three `Daemon` lines into the PR, each with the
+`uptime` before it: the usual load, the last one under saturation, and the
+full-screen one.
 
 ### After verification — stop and restore
 
