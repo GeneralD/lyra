@@ -17,7 +17,8 @@ public struct DaemonHealthCheck {
     /// The lateness now at and above which the line fails.
     let failFrom = 10.0
     /// The pause between the two clock reads from which a lateness in the detail is marked as
-    /// a floor. Under it the figure is off by less than the 2 s step between the limits.
+    /// a floor. Under it the figure is off by less than a second, small against the 2 s the
+    /// line warns from.
     let heldUpNoticeFrom = 1.0
     /// The contents of `lyra.pid` while a process holds its lock, `nil` while none does.
     private let lockContents: @Sendable () -> String?
