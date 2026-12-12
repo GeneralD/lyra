@@ -73,9 +73,27 @@ extension RippleState {
         let clock = self.clock
         let rippleID = ripple.id
         Task { [weak self] in
-            try? await clock.sleep(for: .milliseconds(Int(window * 1000)))
+            try? await clock.sleep(for: Self.expiryDelay(for: window))
             guard !Task.isCancelled else { return }
             self?.ripples.removeAll { $0.id == rippleID }
         }
+    }
+
+    /// The longest a ripple is allowed to live. A window beyond a day is
+    /// indistinguishable from "until restart" for an on-screen ring, and
+    /// capping here keeps the `Int` conversion in `expiryDelay(for:)` in
+    /// range — `config.duration` is not range-checked, so an extreme or NaN
+    /// value would otherwise trap on the first pointer move (`try?` does not
+    /// catch traps).
+    nonisolated static let maximumExpiry: TimeInterval = 86_400
+
+    /// The expiry sleep for a ripple's visible window, normalized so the
+    /// `Int` conversion can never trap. NaN, zero, and negative windows
+    /// expire immediately — matching the old per-frame prune, which dropped
+    /// `elapsed >= duration` on the next frame — while +infinity and
+    /// oversized windows clamp to `maximumExpiry`.
+    nonisolated static func expiryDelay(for window: TimeInterval) -> Duration {
+        guard !window.isNaN, window > 0 else { return .zero }
+        return .milliseconds(Int(min(window, maximumExpiry) * 1000))
     }
 }

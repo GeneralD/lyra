@@ -168,6 +168,39 @@ struct RippleStateTests {
         }
     }
 
+    @Test(
+        "expiryDelay normalizes windows that cannot become a sleep",
+        arguments: [
+            (2.0, Duration.milliseconds(2000)),
+            (1e20, Duration.seconds(86_400)),
+            (.infinity, Duration.seconds(86_400)),
+            (.nan, Duration.zero),
+            (0, Duration.zero),
+            (-1, Duration.zero),
+        ] as [(TimeInterval, Duration)])
+    func expiryDelayNormalizes(window: TimeInterval, expected: Duration) {
+        #expect(RippleState.expiryDelay(for: window) == expected)
+    }
+
+    @MainActor
+    @Test("a duration far beyond the expiry cap neither traps nor sleeps longer than a day")
+    func oversizedDurationCapsExpiry() async {
+        let clock = RecordingClock(TestClock())
+        await withDependencies {
+            $0.continuousClock = clock
+            $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
+        } operation: {
+            let state = RippleState(config: RippleStyle(enabled: true, duration: 1e20))
+            state.update(screenPoint: CGPoint(x: 0, y: 0))
+            state.update(screenPoint: CGPoint(x: 100, y: 100))
+            #expect(state.ripples.count == 1)
+
+            // The spawned expiry slept on the capped window, not on the raw
+            // duration — the Int conversion that used to trap on this value.
+            #expect(await clock.waitForSleeps(of: .seconds(86_400), count: 1))
+        }
+    }
+
     @MainActor
     @Test("visibleWindow triples duration for idle ripples only")
     func visibleWindowPerKind() {
