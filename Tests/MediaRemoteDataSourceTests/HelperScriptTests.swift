@@ -29,6 +29,7 @@ struct HelperScriptTests {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/swiftc")
         process.arguments = ["-typecheck", scriptURL.path]
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = try FileHandle(forWritingTo: diagnosticsURL)
         process.terminationHandler = { exitStatus.append($0.terminationStatus) }
