@@ -166,6 +166,41 @@ struct DaemonHealthCheckTests {
         #expect(calls.values == ["uptime", "lock", "uptime", "uptime", "lock", "uptime"])
     }
 
+    @Test("a pause of a second or more makes the lateness a floor and names the pause")
+    func longPauseMarksFloor() async {
+        // Heartbeat at 96 after a 2 s sleep: 2.0 s late at the clock read of 100, 7.0 s late
+        // at the one of 105. Both warn, so the verdict stands, but the file was read
+        // somewhere in between, so 2.0 s is only the least it can be.
+        let result = await check([contents(beat(uptime: 96))], clock: [100, 105]).healthCheck()
+
+        #expect(result.status == .warn)
+        #expect(
+            result.detail
+                == "pid 1637, main loop is at least 2.0s late (last heartbeat at least 4.0s ago), "
+                + "this check was held up 5.0s")
+    }
+
+    @Test("a pause under a second leaves the detail as read, and a pause of one second marks it")
+    func pauseBoundary() async {
+        let brief = await check([contents(beat(uptime: 96))], clock: [100, 100.9]).healthCheck()
+        let exact = await check([contents(beat(uptime: 96))], clock: [100, 101]).healthCheck()
+
+        #expect(brief.detail == "pid 1637, main loop is 2.0s late (last heartbeat 4.0s ago)")
+        #expect(
+            exact.detail
+                == "pid 1637, main loop is at least 2.0s late (last heartbeat at least 4.0s ago), "
+                + "this check was held up 1.0s")
+    }
+
+    @Test("a pause leaves a line that passes as it was, since it has no lateness to understate")
+    func longPauseKeepsPass() async {
+        // 100 → 101.5 on a heartbeat from 99: on time at both reads.
+        let result = await check([contents(beat(uptime: 99))], clock: [100, 101.5]).healthCheck()
+
+        #expect(result.status == .pass)
+        #expect(result.detail == "pid 1637, main loop on time (no stalls since start)")
+    }
+
     @Test("held up across a limit on both tries, the line skips as inconclusive")
     func heldUpTwice() async {
         // The daemon rewrites its heartbeat between the tries (101, then 130), and each try

@@ -16,6 +16,9 @@ public struct DaemonHealthCheck {
     let warnFrom = 2.0
     /// The lateness now at and above which the line fails.
     let failFrom = 10.0
+    /// The pause between the two clock reads from which a lateness in the detail is marked as
+    /// a floor. Under it the figure is off by less than the 2 s step between the limits.
+    let heldUpNoticeFrom = 1.0
     /// The contents of `lyra.pid` while a process holds its lock, `nil` while none does.
     private let lockContents: @Sendable () -> String?
     /// The uptime clock the daemon writes its heartbeat on, in seconds.
@@ -73,11 +76,13 @@ extension DaemonHealthCheck: HealthCheckable {
     }
 
     /// The verdict from the earlier clock read when the later one agrees with it, so the
-    /// numbers in the detail never overstate the lateness.
+    /// numbers in the detail never overstate the lateness. The file was read some time after
+    /// that clock read, so they can understate it, and the detail says so once the pause
+    /// between the reads is long enough to matter.
     private func judged(pid: Int, heartbeat: DaemonHeartbeat, between before: Double, and after: Double)
         -> Bracketed
     {
-        let early = verdict(pid: pid, heartbeat: heartbeat, now: before)
+        let early = verdict(pid: pid, heartbeat: heartbeat, now: before, heldUp: after - before)
         let late = verdict(pid: pid, heartbeat: heartbeat, now: after)
         guard early.status == late.status else { return .straddled(pid: pid, heldUp: after - before) }
         return .settled(early)
@@ -104,11 +109,13 @@ extension DaemonHealthCheck: HealthCheckable {
     /// and so is its lateness, which is under every limit, so neither needs a clamp. A
     /// heartbeat that stopped changing ages from the clock all the same, so a blocked main
     /// loop still fails.
-    private func verdict(pid: Int, heartbeat: DaemonHeartbeat, now: Double) -> HealthCheckResult {
+    private func verdict(pid: Int, heartbeat: DaemonHeartbeat, now: Double, heldUp: Double = 0)
+        -> HealthCheckResult
+    {
         let age = now - heartbeat.uptime
         let lateNow = age - heartbeat.interval
         let lateRecently = max(heartbeat.lag, heartbeat.worstRecentLag)
-        let overdue = "pid \(pid), main loop is \(seconds(lateNow)) late (last heartbeat \(seconds(age)) ago)"
+        let overdue = overdueDetail(pid: pid, age: age, late: lateNow, heldUp: heldUp)
         guard lateNow < failFrom else { return HealthCheckResult(status: .fail, detail: overdue) }
         guard lateNow < warnFrom else { return HealthCheckResult(status: .warn, detail: overdue) }
         guard lateRecently < warnFrom else {
@@ -116,6 +123,17 @@ extension DaemonHealthCheck: HealthCheckable {
                 status: .warn, detail: "pid \(pid), main loop was \(seconds(lateRecently)) late in the last 60s")
         }
         return HealthCheckResult(status: .pass, detail: "pid \(pid), main loop on time (\(history(heartbeat)))")
+    }
+
+    /// The age and lateness as of the clock read before the lock file was read. Past
+    /// `heldUpNoticeFrom` of pause between the two, they are a floor, and the pause is named.
+    private func overdueDetail(pid: Int, age: Double, late: Double, heldUp: Double) -> String {
+        guard heldUp >= heldUpNoticeFrom else {
+            return "pid \(pid), main loop is \(seconds(late)) late (last heartbeat \(seconds(age)) ago)"
+        }
+        return
+            "pid \(pid), main loop is at least \(seconds(late)) late (last heartbeat at least \(seconds(age)) ago), "
+            + "this check was held up \(seconds(heldUp))"
     }
 
     private func history(_ heartbeat: DaemonHeartbeat) -> String {
