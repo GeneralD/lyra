@@ -50,6 +50,7 @@ struct RippleScreenBoundsTests {
         @Test("mouse within screen rect adds ripple")
         func insideAddsRipple() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -67,6 +68,7 @@ struct RippleScreenBoundsTests {
         @Test("mouse outside screen rect is ignored")
         func outsideIgnored() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -85,6 +87,7 @@ struct RippleScreenBoundsTests {
         @Test("mouse on screen rect edge counts as inside")
         func edgeCountsAsInside() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -103,6 +106,7 @@ struct RippleScreenBoundsTests {
         @Test("multiple movements within screen rect all register")
         func multipleMovementsRegister() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -128,6 +132,7 @@ struct RippleScreenBoundsTests {
         @Test("main screen rect at origin preserves existing behavior")
         func mainScreenPreservesExisting() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -145,6 +150,7 @@ struct RippleScreenBoundsTests {
         @Test("negative origin screen accepts points within bounds")
         func negativeOriginAccepts() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -162,6 +168,7 @@ struct RippleScreenBoundsTests {
         @Test("negative origin screen rejects main screen points")
         func negativeOriginRejectsMainPoints() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -179,6 +186,7 @@ struct RippleScreenBoundsTests {
         @Test("zero-size screen rect rejects all points")
         func zeroSizeRejectsAll() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -203,6 +211,7 @@ struct RippleScreenBoundsTests {
             let clock = MutableClock()
             let config = RippleStyle(enabled: true, duration: 2.0, idle: 0.01)
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: config)
                 $0.date = .init { clock.now }
             } operation: {
@@ -226,6 +235,7 @@ struct RippleScreenBoundsTests {
             let clock = MutableClock()
             let config = RippleStyle(enabled: true, duration: 2.0, idle: 0.01)
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: config)
                 $0.date = .init { clock.now }
             } operation: {
@@ -251,6 +261,7 @@ struct RippleScreenBoundsTests {
             let clock = MutableClock()
             let config = RippleStyle(enabled: true, duration: 2.0, idle: 0.01)
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: config)
                 $0.date = .init { clock.now }
             } operation: {
@@ -279,6 +290,7 @@ struct RippleScreenBoundsTests {
             let clock = MutableClock()
             let config = RippleStyle(enabled: true, duration: 2.0, idle: 0.01)
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: config)
                 $0.date = .init { clock.now }
             } operation: {
@@ -308,6 +320,7 @@ struct RippleScreenBoundsTests {
         @Test("updateScreenRect changes filtering boundary")
         func updateChangesFilterBoundary() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -330,9 +343,10 @@ struct RippleScreenBoundsTests {
         }
 
         @MainActor
-        @Test("updateScreenRect updates drawingContexts origin")
+        @Test("updateScreenRect updates the view-model origin")
         func updateChangesDrawingOrigin() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -342,16 +356,15 @@ struct RippleScreenBoundsTests {
                 presenter.handleMouseLocation(CGPoint(x: 2000, y: 100))
                 presenter.handleMouseLocation(CGPoint(x: 2100, y: 500))
 
-                let canvasSize = CGSize(width: 1920, height: 1080)
-                let commands = presenter.drawingContexts(canvasSize: canvasSize, now: Date(timeIntervalSinceReferenceDate: 0))
-                guard let cmd = commands.last else {
-                    Issue.record("Should have at least one command")
+                let models = presenter.rippleViewModels(canvasHeight: 1080)
+                guard let model = models.last else {
+                    Issue.record("Should have at least one view model")
                     return
                 }
 
                 // x = 2100 - 1920 = 180, y = 1080 - (500 - 0) = 580
-                #expect(abs(cmd.rect.midX - 180) < 1)
-                #expect(abs(cmd.rect.midY - 580) < 1)
+                #expect(abs(model.position.x - 180) < 1)
+                #expect(abs(model.position.y - 580) < 1)
             }
         }
 
@@ -359,6 +372,7 @@ struct RippleScreenBoundsTests {
         @Test("old screen rect no longer applies after update")
         func oldRectNoLongerApplies() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
@@ -386,6 +400,7 @@ struct RippleScreenBoundsTests {
             let point = CGPoint(x: 2500, y: 500)
 
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(
                     rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
@@ -396,15 +411,14 @@ struct RippleScreenBoundsTests {
                 presenter.handleMouseLocation(CGPoint(x: 2000, y: 100))
                 presenter.handleMouseLocation(point)
 
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 1920, height: 1080), now: Date(timeIntervalSinceReferenceDate: 0))
-                guard let cmd = commands.last else {
-                    Issue.record("Should have command")
+                let models = presenter.rippleViewModels(canvasHeight: 1080)
+                guard let model = models.last else {
+                    Issue.record("Should have view model")
                     return
                 }
 
                 let expectedX = point.x - screenRect.origin.x  // 2500 - 1920 = 580
-                #expect(abs(cmd.rect.midX - expectedX) < 1)
+                #expect(abs(model.position.x - expectedX) < 1)
             }
         }
 
@@ -416,6 +430,7 @@ struct RippleScreenBoundsTests {
             let canvasHeight: CGFloat = 1055
 
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(
                     rippleConfig: .init(enabled: true, duration: 2.0))
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
@@ -426,16 +441,15 @@ struct RippleScreenBoundsTests {
                 presenter.handleMouseLocation(CGPoint(x: 2000, y: 100))
                 presenter.handleMouseLocation(point)
 
-                let commands = presenter.drawingContexts(
-                    canvasSize: CGSize(width: 1920, height: canvasHeight), now: Date(timeIntervalSinceReferenceDate: 0))
-                guard let cmd = commands.last else {
-                    Issue.record("Should have command")
+                let models = presenter.rippleViewModels(canvasHeight: canvasHeight)
+                guard let model = models.last else {
+                    Issue.record("Should have view model")
                     return
                 }
 
                 // 1055 - (500 - 25) = 580
                 let expectedY = canvasHeight - (point.y - screenRect.origin.y)
-                #expect(abs(cmd.rect.midY - expectedY) < 1)
+                #expect(abs(model.position.y - expectedY) < 1)
             }
         }
 
@@ -443,6 +457,7 @@ struct RippleScreenBoundsTests {
         @Test("ripple count never increases when all events are outside screen")
         func noIncreaseWhenOutside() {
             withDependencies {
+                $0.continuousClock = TestClock()
                 $0.wallpaperInteractor = StubWallpaperInteractor(rippleConfig: enabledConfig)
                 $0.date = .init { Date(timeIntervalSinceReferenceDate: 0) }
             } operation: {
