@@ -207,6 +207,33 @@ struct RippleStateTests {
     }
 
     @MainActor
+    @Test("visibleWindow caps only windows beyond the expiry cap")
+    func visibleWindowCap() throws {
+        let clock = MutableClock()
+        try withDependencies {
+            $0.continuousClock = TestClock()
+            $0.date = .init { clock.now }
+        } operation: {
+            let state = RippleState(config: RippleStyle(enabled: true, duration: 43_200, idle: 0.01))
+            state.update(screenPoint: CGPoint(x: 0, y: 0))
+            state.update(screenPoint: CGPoint(x: 100, y: 100))
+            let pointer = try #require(state.ripples.last)
+            #expect(!pointer.idle)
+            // Under the cap: the window reaches the animation unchanged.
+            #expect(state.visibleWindow(for: pointer) == 43_200)
+
+            // duration * 3 = 129_600 exceeds the cap, so the idle ring would
+            // vanish mid-expansion if only the expiry were capped (#421 review).
+            state.idle()
+            clock.advance(by: 0.02)
+            state.idle()
+            let idle = try #require(state.ripples.last)
+            #expect(idle.idle)
+            #expect(state.visibleWindow(for: idle) == 86_400)
+        }
+    }
+
+    @MainActor
     @Test("visibleWindow triples duration for idle ripples only")
     func visibleWindowPerKind() {
         withDependencies {

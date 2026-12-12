@@ -243,6 +243,35 @@ struct RipplePresenterTests {
         }
 
         @MainActor
+        @Test("model duration matches the normalized visible window for a capped idle ripple (#421)")
+        func cappedIdleModelDuration() throws {
+            let clock = MutableClock(now: fixedDate)
+            try withDependencies {
+                $0.continuousClock = TestClock()
+                $0.wallpaperInteractor = StubWallpaperInteractor(
+                    rippleConfig: .init(enabled: true, duration: 30_000, idle: 0.01))
+                $0.date = .init { clock.now }
+            } operation: {
+                let presenter = RipplePresenter()
+                presenter.start()
+                defer { presenter.stop() }
+
+                // duration * 3 = 90_000 exceeds the one-day cap: the model's
+                // animation length must be the normalized window, or the ring
+                // vanishes mid-expansion while the layer is still tweening.
+                presenter.rippleState?.idle()
+                clock.now = fixedDate.addingTimeInterval(0.02)
+                presenter.rippleState?.idle()
+
+                let state = presenter.rippleState
+                let ripple = try #require(state?.ripples.first { $0.idle })
+                let model = presenter.rippleViewModels(canvasHeight: 300).first { $0.id == ripple.id }
+                #expect(model?.duration == 86_400)
+                #expect(model?.duration == state?.visibleWindow(for: ripple))
+            }
+        }
+
+        @MainActor
         @Test("gradient color uses first color for HSB base")
         func gradientColorBase() {
             let config = RippleStyle(enabled: true, color: .gradient(["#FF0000", "#00FF00"]), duration: 2.0)

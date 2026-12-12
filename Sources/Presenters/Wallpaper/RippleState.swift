@@ -54,10 +54,11 @@ public final class RippleState {
     /// How long a ripple stays visible: pointer ripples expand once over
     /// `duration`, while idle ripples linger for `duration * 3` so the overlay
     /// always carries one at the default spawn interval. The animation and the
-    /// expiry both key off this one value — they must never disagree, or a ring
-    /// would vanish mid-expansion or linger invisible in the list.
+    /// expiry both key off this one *normalized* value — they must never
+    /// disagree, or a ring would vanish mid-expansion or linger invisible in
+    /// the list.
     public func visibleWindow(for ripple: Ripple) -> TimeInterval {
-        ripple.idle ? rippleConfig.duration * 3 : rippleConfig.duration
+        Self.normalizedWindow(ripple.idle ? rippleConfig.duration * 3 : rippleConfig.duration)
     }
 }
 
@@ -87,13 +88,18 @@ extension RippleState {
     /// catch traps).
     nonisolated static let maximumExpiry: TimeInterval = 86_400
 
+    /// A ripple's visible window after the cap and the degenerate-input rules.
+    /// NaN, zero, and negative windows become 0 (immediate expiry — matching
+    /// the old per-frame prune, which dropped `elapsed >= duration` on the
+    /// next frame); +infinity and oversized windows clamp to `maximumExpiry`.
+    nonisolated static func normalizedWindow(_ raw: TimeInterval) -> TimeInterval {
+        guard !raw.isNaN, raw > 0 else { return 0 }
+        return min(raw, maximumExpiry)
+    }
+
     /// The expiry sleep for a ripple's visible window, normalized so the
-    /// `Int` conversion can never trap. NaN, zero, and negative windows
-    /// expire immediately — matching the old per-frame prune, which dropped
-    /// `elapsed >= duration` on the next frame — while +infinity and
-    /// oversized windows clamp to `maximumExpiry`.
+    /// `Int` conversion can never trap.
     nonisolated static func expiryDelay(for window: TimeInterval) -> Duration {
-        guard !window.isNaN, window > 0 else { return .zero }
-        return .milliseconds(Int(min(window, maximumExpiry) * 1000))
+        .milliseconds(Int(normalizedWindow(window) * 1000))
     }
 }
