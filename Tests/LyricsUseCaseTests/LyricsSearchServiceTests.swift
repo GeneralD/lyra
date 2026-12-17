@@ -155,4 +155,5 @@ private final class WritableLyricsCache: LyricsDataStore, @unchecked Sendable {
 private struct NoopLyricsRepository: LyricsRepository {
     func fetchLyrics(track: Track) async -> LyricsResult? { nil }
     func fetchLyrics(candidates: [Track]) async -> LyricsResult? { nil }
+    func lyricsOptions(candidates: [Track]) async -> [LyricsOption] { [] }
 }

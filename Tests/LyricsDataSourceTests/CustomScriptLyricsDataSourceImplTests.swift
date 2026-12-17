@@ -4,6 +4,7 @@ import Domain
 import Files
 import Foundation
 import Testing
+import os
 
 @testable import LyricsDataSource
 
@@ -352,6 +353,150 @@ struct CustomScriptLyricsDataSourceImplTests {
         #expect(result != nil)
         #expect(await captured.executable == "/usr/bin/scriptA")
     }
+}
+
+@Suite("CustomScriptLyricsDataSourceImpl multiple results")
+struct CustomScriptMultiResultTests {
+    private func all(_ stdout: String, status: Int32 = 0) async -> [LabeledLyricsResult] {
+        await makeDataSource(
+            fallbackCommand: ["/usr/bin/python3", "/path/to/script.py"],
+            processRunner: { _, _, _, _ in (status: status, stdout: stdout, stderr: "") }
+        ).getAll(title: "Song", artist: "Artist", duration: nil)
+    }
+
+    @Test("a results array yields every entry in the script's own order, with labels")
+    func resultsArrayInOrder() async {
+        let entries = await all(
+            #"{"results": [{"track_name": "Song", "artist_name": "A", "plain_lyrics": "one", "label": "First"}, {"track_name": "Song (Live)", "plain_lyrics": "two", "label": "Second"}]}"#
+        )
+        #expect(entries.map(\.result.plainLyrics) == ["one", "two"])
+        #expect(entries.map(\.label) == ["First", "Second"])
+        #expect(entries.map(\.result.trackName) == ["Song", "Song (Live)"])
+    }
+
+    @Test("a single result object still works, without a label")
+    func singleObjectUnchanged() async {
+        let entries = await all(#"{"track_name": "Song", "artist_name": "Artist", "plain_lyrics": "La la"}"#)
+        #expect(entries.count == 1)
+        #expect(entries.first?.label == nil)
+        #expect(entries.first?.result.plainLyrics == "La la")
+    }
+
+    @Test("get returns the head of the results array")
+    func getReturnsHead() async {
+        let dataSource = makeDataSource(
+            fallbackCommand: ["/usr/bin/python3", "/path/to/script.py"],
+            processRunner: { _, _, _, _ in
+                (
+                    status: 0,
+                    stdout: #"{"results": [{"track_name": "Head", "plain_lyrics": "h"}, {"track_name": "Tail", "plain_lyrics": "t"}]}"#,
+                    stderr: ""
+                )
+            }
+        )
+        let result = await dataSource.get(title: "Song", artist: "Artist", duration: nil)
+        #expect(result?.trackName == "Head")
+    }
+
+    @Test("synced_lyrics alone is enough to carry a result")
+    func syncedOnlyAccepted() async {
+        let entries = await all(#"{"track_name": "Song", "synced_lyrics": "[00:01.00] hi"}"#)
+        #expect(entries.first?.result.syncedLyrics == "[00:01.00] hi")
+        #expect(entries.first?.result.plainLyrics == nil)
+    }
+
+    @Test("an entry with no track_name or no lyrics is dropped without dropping its neighbours")
+    func invalidEntriesDropped() async {
+        let entries = await all(
+            #"{"results": [{"plain_lyrics": "no title"}, {"track_name": "Song"}, {"track_name": "", "plain_lyrics": "blank title"}, {"track_name": "Song", "plain_lyrics": "kept"}]}"#
+        )
+        #expect(entries.map(\.result.plainLyrics) == ["kept"])
+    }
+
+    @Test("an entry whose fields have the wrong types is dropped, not fatal")
+    func wrongTypedEntryDropped() async {
+        let entries = await all(
+            #"{"results": [{"track_name": 42, "plain_lyrics": ["x"]}, {"track_name": "Song", "plain_lyrics": "kept"}]}"#
+        )
+        #expect(entries.map(\.result.plainLyrics) == ["kept"])
+    }
+
+    @Test("an empty label is treated as no label")
+    func emptyLabelIsNil() async {
+        let entries = await all(#"{"results": [{"track_name": "Song", "plain_lyrics": "x", "label": ""}]}"#)
+        #expect(entries.first?.label == nil)
+    }
+
+    @Test("a results array is capped so one script cannot flood the menu")
+    func resultsCapped() async {
+        let many = (0..<30).map { #"{"track_name": "Song", "plain_lyrics": "l\#($0)"}"# }.joined(separator: ",")
+        let entries = await all(#"{"results": [\#(many)]}"#)
+        #expect(entries.count == CustomScriptLyricsDataSourceImpl.maxResults)
+        #expect(entries.first?.result.plainLyrics == "l0")
+    }
+
+    @Test("an empty results array, bad JSON, and a non-zero exit all yield nothing")
+    func failuresYieldNothing() async {
+        #expect(await all(#"{"results": []}"#).isEmpty)
+        #expect(await all("not json").isEmpty)
+        #expect(await all(#"[1, 2]"#).isEmpty)
+        #expect(await all(#"{"results": [{"track_name": "Song", "plain_lyrics": "x"}]}"#, status: 1).isEmpty)
+    }
+
+    @Test("one script run answers for every result — a multi-result script is not spawned once per entry")
+    func oneSpawnPerLookup() async {
+        let spawns = Counter()
+        let dataSource = makeDataSource(
+            fallbackCommand: ["/usr/bin/python3", "/path/to/script.py"],
+            processRunner: { _, _, _, _ in
+                spawns.increment()
+                return (
+                    status: 0,
+                    stdout: #"{"results": [{"track_name": "S", "plain_lyrics": "a"}, {"track_name": "S", "plain_lyrics": "b"}]}"#,
+                    stderr: ""
+                )
+            }
+        )
+        _ = await dataSource.getAll(title: "Song", artist: "Artist", duration: nil)
+        #expect(spawns.value == 1)
+    }
+
+    @Test(
+        "a single-object script keeps working when a field added later has an unexpected type",
+        arguments: [
+            #"{"track_name":"Song","plain_lyrics":"la","label":1}"#,
+            #"{"track_name":"Song","plain_lyrics":"la","synced_lyrics":false}"#,
+            #"{"track_name":"Song","plain_lyrics":"la","synced_lyrics":["a"]}"#,
+            #"{"track_name":"Song","plain_lyrics":"la","results":"ok"}"#,
+            #"{"track_name":"Song","plain_lyrics":"la","results":3}"#,
+            #"{"track_name":"Song","plain_lyrics":"la","results":[]}"#,
+        ])
+    func singleObjectSurvivesStrayFields(stdout: String) async {
+        let entries = await all(stdout)
+        #expect(entries.map(\.result.plainLyrics) == ["la"])
+        #expect(entries.first?.label == nil)
+    }
+
+    @Test("a wrongly typed synced_lyrics is ignored, not read as lyrics")
+    func wrongTypedSyncedIgnored() async {
+        let entries = await all(#"{"track_name":"Song","plain_lyrics":"la","synced_lyrics":["a"]}"#)
+        #expect(entries.first?.result.syncedLyrics == nil)
+    }
+
+    @Test("a non-absolute executable yields nothing, as it does for get")
+    func relativeExecutableYieldsNothing() async {
+        let dataSource = makeDataSource(
+            fallbackCommand: ["python3", "script.py"],
+            processRunner: { _, _, _, _ in (status: 0, stdout: #"{"track_name": "S", "plain_lyrics": "a"}"#, stderr: "") }
+        )
+        #expect(await dataSource.getAll(title: "Song", artist: "Artist", duration: nil).isEmpty)
+    }
+}
+
+private final class Counter: Sendable {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    func increment() { count.withLock { $0 += 1 } }
+    var value: Int { count.withLock { $0 } }
 }
 
 /// Builds a `CustomScriptLyricsDataSourceImpl` with `[lyrics]` config values supplied via

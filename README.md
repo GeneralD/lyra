@@ -366,6 +366,29 @@ lyrics but no `track_name` would bypass validation entirely, so lyra rejects
 it.) `artist_name` is optional — when omitted or empty, the matched
 candidate's artist is used for display and caching.
 
+**Several results from one run.** A script that knows more than one version of
+a song can return them all, best first, in a `results` array instead of a single
+object. Each entry takes the same fields as above, plus two optional ones:
+`synced_lyrics` (LRC text; an entry needs either it or `plain_lyrics`) and
+`label`, a short name for telling the results apart ("Genius", "Live ver.").
+
+```json
+{"results": [
+  {"track_name": "...", "artist_name": "...", "plain_lyrics": "...", "label": "Genius"},
+  {"track_name": "...", "synced_lyrics": "[00:01.00] ...", "label": "Live ver."}
+]}
+```
+
+The single-object form above keeps working. Two additions apply to it as
+well: a `synced_lyrics` string, when present, is now used (previously it was
+ignored, so a script that already sent one will start showing timed lyrics),
+and `label` is read. Both are ignored when they have another type. An entry in
+`results` that is incomplete or has wrongly typed fields is dropped without
+discarding its neighbours, and lyra reads at most the first 20 entries. Automatic resolution
+uses the first entry that passes the match validator; the rest are what a
+person choosing between lyrics is offered. The script still runs once per
+candidate, however many results it returns.
+
 A structurally wrong `[lyrics]` section (e.g. `fallback_command` as a plain
 string instead of an argv array) does not take down the rest of your config —
 lyra loads everything else and disables Tier C — but `lyra healthcheck`
