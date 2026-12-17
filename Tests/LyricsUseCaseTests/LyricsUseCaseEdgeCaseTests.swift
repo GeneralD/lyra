@@ -76,4 +76,5 @@ private struct MockLyricsRepository: LyricsRepository {
     let lyrics: LyricsResult?
     func fetchLyrics(track: Track) async -> LyricsResult? { lyrics }
     func fetchLyrics(candidates: [Track]) async -> LyricsResult? { lyrics }
+    func lyricsOptions(candidates: [Track]) async -> [LyricsOption] { [] }
 }
