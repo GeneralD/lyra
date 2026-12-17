@@ -557,6 +557,13 @@ returns every source's answer in a `results` list, so the menu bar item can
 offer each one. It is a starting point to copy and edit, not part of lyra, and
 it needs lyra 2.36.0 or later.
 
+```sh
+d=$(mktemp -d) && git clone --depth 1 https://github.com/GeneralD/lyra-lyrics-scripts.git "$d" && "$d/install.sh"
+```
+
+The installer copies the scripts into your lyra config directory (never over a
+file you already have) and prints the `[lyrics]` settings to add.
+
 ### `[developer]` — diagnostic toggles (optional)
 
 Off by default. A home for opt-in developer/debug toggles — currently the
