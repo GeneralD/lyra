@@ -20,6 +20,13 @@ extension LyricsDataStoreKey: DependencyKey {
     }()
 }
 
+extension LyricsChoiceDataStoreKey: DependencyKey {
+    public static let liveValue: any LyricsChoiceDataStore = {
+        guard let db = SharedDatabaseManager.instance else { return NoopLyricsChoiceDataStore() }
+        return GRDBLyricsChoiceDataStore(dbManager: db)
+    }()
+}
+
 extension MusicBrainzMetadataDataStoreKey: DependencyKey {
     public static let liveValue: any MetadataDataStore<[MusicBrainzMetadata]> = {
         guard let db = SharedDatabaseManager.instance else { return NoopCache() }
@@ -44,6 +51,12 @@ private struct NoopCache<Value: Sendable>: MetadataDataStore {
 private struct NoopLyricsDataStore: LyricsDataStore {
     func read(title: String, artist: String) async -> LyricsResult? { nil }
     func write(title: String, artist: String, result: LyricsResult) async throws {}
+}
+
+private struct NoopLyricsChoiceDataStore: LyricsChoiceDataStore {
+    func read(title: String, artist: String) async -> LyricsResult? { nil }
+    func write(title: String, artist: String, result: LyricsResult) async throws {}
+    func delete(title: String, artist: String) async throws {}
 }
 
 private struct NoopWallpaperCache: WallpaperCacheStore {

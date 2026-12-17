@@ -71,6 +71,10 @@ private struct MockLyricsRepository: LyricsRepository {
     func fetchLyrics(track: Track) async -> LyricsResult? { lyrics }
     func fetchLyrics(candidates: [Track]) async -> LyricsResult? { lyrics }
     func lyricsOptions(candidates: [Track]) async -> [LyricsOption] { [] }
+    func fetchLyrics(for track: Track, candidates: [Track]) async -> LyricsResult? { lyrics }
+    func lyricsChoices(for track: Track, candidates: [Track]) async -> LyricsChoices { LyricsChoices(options: []) }
+    func select(_ option: LyricsOption, for track: Track) async -> Bool { false }
+    func resetSelection(for track: Track) async -> Bool { false }
 }
 
 private struct MockMetadataRepository: MetadataRepository {

@@ -156,4 +156,8 @@ private struct NoopLyricsRepository: LyricsRepository {
     func fetchLyrics(track: Track) async -> LyricsResult? { nil }
     func fetchLyrics(candidates: [Track]) async -> LyricsResult? { nil }
     func lyricsOptions(candidates: [Track]) async -> [LyricsOption] { [] }
+    func fetchLyrics(for track: Track, candidates: [Track]) async -> LyricsResult? { nil }
+    func lyricsChoices(for track: Track, candidates: [Track]) async -> LyricsChoices { LyricsChoices(options: []) }
+    func select(_ option: LyricsOption, for track: Track) async -> Bool { false }
+    func resetSelection(for track: Track) async -> Bool { false }
 }

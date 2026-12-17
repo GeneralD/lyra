@@ -214,6 +214,21 @@ struct TrackHandlerImplTests {
             #expect(info.lyrics == "Found lyrics")
             #expect(tracker.captured?.first?.title == "Resolved")
         }
+
+        @Test("shows the lyrics a person picked for the track as the media source reported it (#423)")
+        func pickedLyrics() async {
+            let info = await withDependencies {
+                $0.playbackUseCase = StubPlaybackUseCase(nowPlaying: .stub(title: "Raw", artist: "Raw Channel"))
+                $0.metadataUseCase = StubMetadataUseCase(handler: { _ in [Track(title: "Resolved", artist: "Resolved")] })
+                $0.lyricsUseCase = PickedLyricsUseCase(
+                    pickedFor: Track(title: "Raw", artist: "Raw Channel"),
+                    pick: LyricsResult(trackName: "Picked", plainLyrics: "my pick"))
+            } operation: {
+                await TrackHandlerImpl().fetchInfo(query: TrackQuery(resolve: true, lyrics: true))
+            }
+            #expect(info.lyrics == "my pick")
+            #expect(info.title == "Picked")
+        }
     }
 }
 
@@ -283,4 +298,15 @@ extension NowPlaying {
             playbackRate: 1.0, timestamp: nil, pid: pid
         )
     }
+}
+
+private struct PickedLyricsUseCase: LyricsUseCase {
+    let pickedFor: Track
+    let pick: LyricsResult
+    func fetchLyrics(track: Track) async -> LyricsResult { .empty }
+    func fetchLyrics(candidates: [Track]) async -> LyricsResult { LyricsResult(plainLyrics: "automatic") }
+    func fetchLyrics(for track: Track, candidates: [Track]) async -> LyricsResult {
+        track == pickedFor ? pick : await fetchLyrics(candidates: candidates)
+    }
+    func parseLyricsContent(from result: LyricsResult?) -> LyricsContent? { nil }
 }
