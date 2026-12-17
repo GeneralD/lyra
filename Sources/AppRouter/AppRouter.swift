@@ -15,6 +15,7 @@ public final class AppRouter {
         )
             -> any OverlayWindow
     private let frameSchedulerFactory: @MainActor (@escaping @MainActor (Double) -> Void) -> any FrameScheduler
+    private let menuBarFactory: @MainActor (MenuBarPresenter) -> (any MenuBarHosting)?
     private var appPresenter: AppPresenter?
     private var headerPresenter: HeaderPresenter?
     private var lyricsPresenter: LyricsPresenter?
@@ -22,6 +23,8 @@ public final class AppRouter {
     private var ripplePresenter: RipplePresenter?
     private var spectrumPresenter: SpectrumPresenter?
     private var configStatusPresenter: ConfigStatusPresenter?
+    private var menuBarPresenter: MenuBarPresenter?
+    private var menuBarHost: (any MenuBarHosting)?
 
     private var appWindow: (any OverlayWindow)?
     private var frameScheduler: (any FrameScheduler)?
@@ -53,11 +56,16 @@ public final class AppRouter {
         )
     }
 
+    static func defaultMenuBarFactory(presenter: MenuBarPresenter) -> (any MenuBarHosting)? {
+        StatusItemController(presenter: presenter)
+    }
+
     public convenience init(launchEnvironment: AppLaunchEnvironment = .current) {
         self.init(
             bootstrap: AppDependencyBootstrap(launchEnvironment: launchEnvironment),
             windowFactory: Self.defaultWindowFactory,
-            frameSchedulerFactory: Self.defaultFrameSchedulerFactory
+            frameSchedulerFactory: Self.defaultFrameSchedulerFactory,
+            menuBarFactory: Self.defaultMenuBarFactory
         )
     }
 
@@ -68,12 +76,14 @@ public final class AppRouter {
                 ScreenLayout, HeaderPresenter, LyricsPresenter, RipplePresenter, SpectrumPresenter, WallpaperPresenter,
                 ConfigStatusPresenter?
             ) -> any OverlayWindow,
-        frameSchedulerFactory: @escaping @MainActor (@escaping @MainActor (Double) -> Void) -> any FrameScheduler
+        frameSchedulerFactory: @escaping @MainActor (@escaping @MainActor (Double) -> Void) -> any FrameScheduler,
+        menuBarFactory: @escaping @MainActor (MenuBarPresenter) -> (any MenuBarHosting)? = { _ in nil }
     ) {
         self.init(
             bootstrap: AppDependencyBootstrap(launchEnvironment: launchEnvironment),
             windowFactory: windowFactory,
-            frameSchedulerFactory: frameSchedulerFactory
+            frameSchedulerFactory: frameSchedulerFactory,
+            menuBarFactory: menuBarFactory
         )
     }
 
@@ -84,11 +94,13 @@ public final class AppRouter {
                 ScreenLayout, HeaderPresenter, LyricsPresenter, RipplePresenter, SpectrumPresenter, WallpaperPresenter,
                 ConfigStatusPresenter?
             ) -> any OverlayWindow,
-        frameSchedulerFactory: @escaping @MainActor (@escaping @MainActor (Double) -> Void) -> any FrameScheduler
+        frameSchedulerFactory: @escaping @MainActor (@escaping @MainActor (Double) -> Void) -> any FrameScheduler,
+        menuBarFactory: @escaping @MainActor (MenuBarPresenter) -> (any MenuBarHosting)? = { _ in nil }
     ) {
         self.bootstrap = bootstrap
         self.windowFactory = windowFactory
         self.frameSchedulerFactory = frameSchedulerFactory
+        self.menuBarFactory = menuBarFactory
     }
 
     public func start() {
@@ -113,12 +125,15 @@ public final class AppRouter {
             self.spectrumPresenter = spectrumPresenter
             let configStatusPresenter = ConfigStatusPresenter()
             self.configStatusPresenter = configStatusPresenter
+            let menuBarPresenter = MenuBarPresenter()
+            self.menuBarPresenter = menuBarPresenter
 
             headerPresenter.start()
             lyricsPresenter.start()
             ripplePresenter.start()
             spectrumPresenter.start()
             wallpaperPresenter.start()
+            menuBarPresenter.start()
             // ConfigStatusPresenter owns the ConfigInteractor lifecycle (arming the config-file
             // watch). Start it last so all `appStyleChanges` subscribers above are live before
             // any watch-triggered reload event is published.
@@ -129,6 +144,8 @@ public final class AppRouter {
                 configStatusPresenter)
             appWindow = window
             window.show()
+            menuBarHost = menuBarFactory(menuBarPresenter)
+            menuBarHost?.show()
 
             appPresenter.bind(ripplePresenter: ripplePresenter)
             appPresenter.onWindowFrameChange { [weak window] layout in
@@ -198,6 +215,12 @@ public final class AppRouter {
 
         spectrumPresenter?.stop()
         defer { spectrumPresenter = nil }
+
+        menuBarHost?.close()
+        defer { menuBarHost = nil }
+
+        menuBarPresenter?.stop()
+        defer { menuBarPresenter = nil }
 
         // ConfigStatusPresenter owns the ConfigInteractor lifecycle: its
         // stop() disarms the watch. Because the presenter was constructed

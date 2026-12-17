@@ -8,6 +8,7 @@ public struct AppStyle {
     public let screen: ScreenSelector
     public let screenDebounce: Double
     public let occlusionPause: OcclusionPauseStyle
+    public let menuBar: MenuBarStyle
     public let wallpaper: WallpaperStyle?
     public let configDir: String?
     public let ai: AIEndpoint?
@@ -20,6 +21,7 @@ public struct AppStyle {
         screen: ScreenSelector = .main,
         screenDebounce: Double = 5,
         occlusionPause: OcclusionPauseStyle = .init(),
+        menuBar: MenuBarStyle = .init(),
         wallpaper: WallpaperStyle? = nil,
         configDir: String? = nil,
         ai: AIEndpoint? = nil
@@ -31,6 +33,7 @@ public struct AppStyle {
         self.screen = screen
         self.screenDebounce = screenDebounce
         self.occlusionPause = occlusionPause
+        self.menuBar = menuBar
         self.wallpaper = wallpaper
         self.configDir = configDir
         self.ai = ai
