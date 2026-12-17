@@ -550,6 +550,13 @@ own subprocess timeout so one dead endpoint cannot eat the whole budget,
 and remember that `timeout_ms` covers the entire `fallback_command` run —
 budget it above your per-source timeout with headroom.
 
+A ready-made dispatcher of this kind, with sources for j-lyric.net, uta-net,
+JOYSOUND and KuGou, lives outside lyra in
+[lyra-lyrics-scripts](https://github.com/GeneralD/lyra-lyrics-scripts). It
+returns every source's answer in a `results` list, so the menu bar item can
+offer each one. It is a starting point to copy and edit, not part of lyra, and
+it needs lyra 2.36.0 or later.
+
 ### `[developer]` — diagnostic toggles (optional)
 
 Off by default. A home for opt-in developer/debug toggles — currently the
