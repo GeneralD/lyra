@@ -793,7 +793,13 @@ let package = Package(
                 "Domain",
             ]
         ),
-        .testTarget(name: "ViewsTests", dependencies: ["Views", "Domain", "Presenters", "TestSupport"]),
+        .testTarget(
+            name: "ViewsTests",
+            dependencies: [
+                "Views", "Domain", "Presenters", "TestSupport",
+                .product(name: "Dependencies", package: "swift-dependencies"),
+            ]
+        ),
         .testTarget(
             name: "AppRouterTests",
             dependencies: [

@@ -2,17 +2,22 @@ import AppKit
 import Combine
 import Presenters
 
-/// Draws the menu bar item for choosing lyrics. It holds no logic: every row, label and
-/// check mark comes from `MenuBarPresenter`, and every click goes back to it.
+/// Draws the menu bar item for choosing lyrics. It holds no logic of its own: every row, word
+/// and check mark comes from `MenuBarPresenter`, and every click goes back to it.
 @MainActor
 public final class StatusItemController: NSObject {
     private let presenter: MenuBarPresenter
-    private let menu = NSMenu()
-    private var item: NSStatusItem?
+    private let surface: any StatusBarSurface
+    let menu = NSMenu()
     private var cancellables: Set<AnyCancellable> = []
 
-    public init(presenter: MenuBarPresenter) {
+    public convenience init(presenter: MenuBarPresenter) {
+        self.init(presenter: presenter, surface: SystemStatusBarSurface())
+    }
+
+    init(presenter: MenuBarPresenter, surface: any StatusBarSurface) {
         self.presenter = presenter
+        self.surface = surface
         super.init()
         menu.delegate = self
     }
@@ -34,31 +39,22 @@ public final class StatusItemController: NSObject {
     }
 
     private func setVisible(_ visible: Bool) {
-        guard visible else {
-            item.map { NSStatusBar.system.removeStatusItem($0) }
-            item = nil
-            return
-        }
-        guard item == nil else { return }
-        let created = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        created.button?.image = NSImage(systemSymbolName: "text.quote", accessibilityDescription: "Lyrics")
-        created.menu = menu
-        item = created
+        guard visible else { return surface.remove() }
+        surface.install(menu: menu)
     }
 
     private func rebuild(for state: LyricsMenu) {
         menu.removeAllItems()
-        switch state {
-        case .idle:
-            menu.addItem(note("Nothing is playing"))
-        case .loading:
-            menu.addItem(note("Looking for lyrics…"))
-        case .choices(let entries, let canReset):
-            entries.forEach { menu.addItem(row(for: $0)) }
-            guard canReset else { return }
-            menu.addItem(.separator())
-            menu.addItem(action("Reset to automatic", #selector(reset), tag: 0))
+        guard case .choices(let entries, let canReset) = state else {
+            menu.addItem(note(state.note ?? ""))
+            return
         }
+        for entry in entries { menu.addItem(row(for: entry)) }
+        guard canReset else { return }
+        menu.addItem(.separator())
+        let reset = NSMenuItem(title: LyricsMenu.resetTitle, action: #selector(reset), keyEquivalent: "")
+        reset.target = self
+        menu.addItem(reset)
     }
 
     private func note(_ title: String) -> NSMenuItem {
@@ -67,19 +63,18 @@ public final class StatusItemController: NSObject {
         return item
     }
 
-    private func action(_ title: String, _ selector: Selector, tag: Int) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
-        item.target = self
-        item.tag = tag
-        return item
-    }
-
     private func row(for entry: LyricsMenuEntry) -> NSMenuItem {
-        let item = action(entry.title, #selector(choose(_:)), tag: entry.index)
+        let item = NSMenuItem(title: entry.title, action: #selector(choose(_:)), keyEquivalent: "")
+        item.target = self
+        item.tag = entry.index
         item.state = entry.isSelected ? .on : .off
-        item.attributedTitle = NSMutableAttributedString(string: entry.title, attributes: [.font: NSFont.menuFont(ofSize: 0)]).appending(
-            "\n" + entry.detail,
-            attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+        let title = NSMutableAttributedString(
+            string: entry.title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+        title.append(
+            NSAttributedString(
+                string: "\n" + entry.detail,
+                attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+        item.attributedTitle = title
         return item
     }
 
@@ -96,11 +91,8 @@ extension StatusItemController: NSMenuDelegate {
     public func menuWillOpen(_ menu: NSMenu) {
         presenter.menuWillOpen()
     }
-}
 
-extension NSMutableAttributedString {
-    fileprivate func appending(_ text: String, attributes: [NSAttributedString.Key: Any]) -> NSMutableAttributedString {
-        append(NSAttributedString(string: text, attributes: attributes))
-        return self
+    public func menuDidClose(_ menu: NSMenu) {
+        presenter.menuDidClose()
     }
 }

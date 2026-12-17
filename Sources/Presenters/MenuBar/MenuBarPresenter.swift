@@ -20,6 +20,10 @@ public final class MenuBarPresenter: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var choices: LyricsChoices?
+    /// The listing in flight. Opening the menu again or stopping cancels it, so the probes of
+    /// the sources that nobody waits for any more do not pile up.
+    private(set) var listing: Task<Void, Never>?
+    private var isOpen = false
     /// Moves on every open and every stop, so a listing that finishes after the menu was
     /// opened again, or after `stop()`, is dropped instead of replacing what is current.
     private var generation = 0
@@ -32,11 +36,20 @@ public final class MenuBarPresenter: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.applyStyle() }
             .store(in: &cancellables)
+        // A track change leaves the options on the menu describing a track that is gone; a
+        // click on one would store its lyrics for the track that plays now.
+        interactor.trackChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.trackChanged() }
+            .store(in: &cancellables)
         applyStyle()
     }
 
     public func stop() {
         cancellables.removeAll()
+        listing?.cancel()
+        listing = nil
+        isOpen = false
         generation += 1
         choices = nil
         menu = .idle
@@ -45,13 +58,12 @@ public final class MenuBarPresenter: ObservableObject {
 
     /// The menu is about to open: list the options for the track that is playing.
     public func menuWillOpen() {
-        generation += 1
-        let opened = generation
-        menu = .loading
-        Task { [weak self, interactor] in
-            let found = await interactor.lyricsChoices()
-            self?.show(found, opened: opened)
-        }
+        isOpen = true
+        list()
+    }
+
+    public func menuDidClose() {
+        isOpen = false
     }
 
     /// The person picked the entry at `index`.
@@ -62,13 +74,35 @@ public final class MenuBarPresenter: ObservableObject {
 
     /// The person asked for automatic resolution again.
     public func reset() {
+        guard case .choices(_, canReset: true) = menu else { return }
         Task { [interactor] in await interactor.resetSelection() }
+    }
+
+    private func list() {
+        listing?.cancel()
+        generation += 1
+        let opened = generation
+        menu = .loading
+        listing = Task { [weak self, interactor] in
+            let found = await interactor.lyricsChoices()
+            self?.show(found, opened: opened)
+        }
     }
 
     private func show(_ found: LyricsChoices?, opened: Int) {
         guard generation == opened else { return }
         choices = found
         menu = found.map(Self.menu(for:)) ?? .idle
+    }
+
+    /// An open menu lists again for the new track; a closed one forgets the old track's options.
+    private func trackChanged() {
+        guard menu != .idle else { return }
+        guard !isOpen else { return list() }
+        listing?.cancel()
+        generation += 1
+        choices = nil
+        menu = .idle
     }
 
     private func applyStyle() {
@@ -80,7 +114,8 @@ public final class MenuBarPresenter: ObservableObject {
 
 extension MenuBarPresenter {
     private static func menu(for choices: LyricsChoices) -> LyricsMenu {
-        .choices(
+        guard !choices.options.isEmpty else { return .empty }
+        return .choices(
             choices.options.enumerated().map { index, option in
                 LyricsMenuEntry(
                     index: index,

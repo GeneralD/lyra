@@ -59,6 +59,9 @@ screen_debounce = 5.0
 opacity = 1.0
 size = 96.0
 
+[menubar]
+enabled = true
+
 [occlusion_pause]
 enabled = false
 threshold = 0.9
@@ -175,6 +178,9 @@ spacing = 6.0
   "artwork" : {
     "opacity" : 1,
     "size" : 96
+  },
+  "menubar" : {
+    "enabled" : true
   },
   "occlusion_pause" : {
     "enabled" : false,
