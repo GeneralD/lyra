@@ -18,6 +18,7 @@ struct DatabaseManagerMigrationTests {
         #expect(tables.contains("musicbrainz_cache"))
         #expect(tables.contains("ai_metadata_cache"))
         #expect(tables.contains("wallpaper_cache"))
+        #expect(tables.contains("lyrics_choice"))
     }
 
     @Test("lyrics_lookup has unique constraint on title+artist")

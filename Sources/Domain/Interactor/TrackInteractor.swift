@@ -12,6 +12,23 @@ public protocol TrackInteractor: Sendable {
     var decodeEffectConfig: DecodeEffect { get }
     var textLayout: TextLayout { get }
     var artworkStyle: ArtworkStyle { get }
+
+    /// What a person can pick between for the track on screen, and which they picked;
+    /// `nil` while no track is resolved yet. Costs a full probe of every lyrics source,
+    /// so call it when a person asks, not on every track change.
+    func lyricsChoices() async -> LyricsChoices?
+    /// Makes `option` the lyrics of the track on screen, now and on every later play of
+    /// it. The new lyrics arrive through `trackChange`.
+    func select(_ option: LyricsOption) async
+    /// Forgets the pick for the track on screen so automatic resolution decides again.
+    /// The lyrics that result arrive through `trackChange`.
+    func resetSelection() async
+}
+
+extension TrackInteractor {
+    public func lyricsChoices() async -> LyricsChoices? { nil }
+    public func select(_ option: LyricsOption) async {}
+    public func resetSelection() async {}
 }
 
 public enum TrackInteractorKey: TestDependencyKey {

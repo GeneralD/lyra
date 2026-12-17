@@ -4,6 +4,7 @@ import Foundation
 
 public struct LyricsRepositoryImpl {
     @Dependency(\.lyricsCache) private var cache
+    @Dependency(\.lyricsChoiceStore) private var choiceStore
     @Dependency(\.lyricsDataSource) private var dataSource
     @Dependency(\.customScriptLyricsDataSource) private var customScriptDataSource
     @Dependency(\.lyricsResolutionLog) private var resolutionLog
@@ -101,6 +102,42 @@ extension LyricsRepositoryImpl: LyricsRepository {
 
         if tracing { flush(trace, outcome: "none") }
         return nil
+    }
+
+    public func fetchLyrics(for track: Track, candidates: [Track]) async -> LyricsResult? {
+        // The pick goes first and is returned as stored: no validation, no demotion of its
+        // timings, no network. The person chose it knowing what it was, and the lookup
+        // must not depend on a source being reachable or still returning it.
+        if let chosen = await choiceStore.read(title: track.title, artist: track.artist) {
+            return chosen
+        }
+        return await fetchLyrics(candidates: candidates)
+    }
+
+    public func lyricsChoices(for track: Track, candidates: [Track]) async -> LyricsChoices {
+        let options = await lyricsOptions(candidates: candidates)
+        guard let chosen = await choiceStore.read(title: track.title, artist: track.artist) else {
+            return LyricsChoices(options: options)
+        }
+        let identity = Self.identity(of: chosen)
+        if let index = options.firstIndex(where: { Self.identity(of: $0.result) == identity }) {
+            return LyricsChoices(options: options, selectedIndex: index)
+        }
+        // No source returns the pick any more (a script that changed, a catalog that
+        // dropped it). It is still what is on screen, so it is listed — first, where the
+        // automatic pick would have been.
+        let kept = LyricsOption(
+            result: chosen, source: .cache, verification: .verified,
+            candidate: candidates.first ?? track)
+        return LyricsChoices(options: [kept] + options, selectedIndex: 0)
+    }
+
+    public func select(_ option: LyricsOption, for track: Track) async -> Bool {
+        (try? await choiceStore.write(title: track.title, artist: track.artist, result: option.result)) != nil
+    }
+
+    public func resetSelection(for track: Track) async -> Bool {
+        (try? await choiceStore.delete(title: track.title, artist: track.artist)) != nil
     }
 
     public func lyricsOptions(candidates: [Track]) async -> [LyricsOption] {
