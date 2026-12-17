@@ -658,7 +658,16 @@ idle = 1.3
 enabled = true
 bar_color = ["#1E3A5F", "#4A9EFF"]
 placement = "bottom"
+
+[lyrics]
+fallback_command = ["/usr/bin/python3", "$LYRA_CONFIG_DIR/scripts/lyrics-fallback.py"]
+timeout_ms = 15_000
 ```
+
+The `[lyrics]` section points at the scripts installed by
+[lyra-lyrics-scripts](https://github.com/GeneralD/lyra-lyrics-scripts) (see
+[`[lyrics]`](#lyrics--tier-c-custom-lyrics-fallback-optional)); leave it out if you do not use a
+fallback script.
 
 This example uses `Zen Maru Gothic` and `Zen Kaku Gothic New`. If those fonts are not installed, install them with Homebrew Cask:
 
