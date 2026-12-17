@@ -558,7 +558,7 @@ offer each one. It is a starting point to copy and edit, not part of lyra, and
 it needs lyra 2.36.0 or later.
 
 ```sh
-d=$(mktemp -d) && git clone --depth 1 https://github.com/GeneralD/lyra-lyrics-scripts.git "$d" && "$d/install.sh"
+git clone --depth 1 https://github.com/GeneralD/lyra-lyrics-scripts.git && ./lyra-lyrics-scripts/install.sh
 ```
 
 The installer copies the scripts into your lyra config directory (never over a
