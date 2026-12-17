@@ -268,6 +268,36 @@ struct LyricsResolutionTraceTests {
         #expect(joined.contains("tierC"))
         #expect(joined.contains("REJECT"))
     }
+
+    @Test("a script that returns several results, none valid, records a reject line for each")
+    func tierCEveryResultRejectedTrace() async {
+        let spy = SpyResolutionLog(enabled: true)
+        let first = LyricsResult(
+            id: 5, trackName: "Song", artistName: "Artist", duration: 125, syncedLyrics: "[00:01.00] one")
+        let second = LyricsResult(
+            id: 6, trackName: "Song", artistName: "Artist", duration: 126, syncedLyrics: "[00:01.00] two")
+        let result = await withDependencies {
+            $0.lyricsCache = EmptyCache()
+            $0.lyricsDataSource = GetStub(result: nil)
+            $0.customScriptLyricsDataSource = ListStub(results: [first, second])
+            $0.lyricsResolutionLog = spy
+        } operation: {
+            await LyricsRepositoryImpl().fetchLyrics(candidates: [Track(title: "Song", artist: "Artist", duration: 180)])
+        }
+        #expect(result == nil)
+        let lines = spy.records.joined(separator: "\n").split(separator: "\n")
+        #expect(lines.filter { $0.contains("tierC") && $0.contains("REJECT") }.count == 2)
+    }
+}
+
+private struct ListStub: LyricsDataSource {
+    let results: [LyricsResult]
+    func get(title: String, artist: String, duration: TimeInterval?) async -> LyricsResult? { results.first }
+    func getAll(title: String, artist: String, duration: TimeInterval?) async -> [LabeledLyricsResult] {
+        results.map { LabeledLyricsResult(result: $0) }
+    }
+    func search(query: String) async -> [LyricsResult]? { nil }
+    func search(trackName: String) async -> [LyricsResult]? { nil }
 }
 
 private struct EmptyCache: LyricsDataStore {
