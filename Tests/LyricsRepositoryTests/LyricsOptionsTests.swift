@@ -351,6 +351,21 @@ struct LyricsOptionsTests {
         #expect(await repo.lyricsOptions(candidates: candidates).map(\.label) == ["Named"])
     }
 
+    @Test("a cached script result that lost its timings takes them, and the label, from the live result")
+    func cachedScriptResultEnriched() async {
+        let candidates = [Track(title: "Song", artist: Self.artist)]
+        let cached = Fakes.row(-5, "Song", plain: "words")
+        let live = Fakes.row(nil, "Song", plain: "words", synced: "[00:01.00] words")
+        let repo = repository(
+            cache: Fakes.Cache(stored: ["Song|Artist": cached]),
+            script: .init(byTitle: ["Song": [.init(result: live, label: "Mine")]]))
+        let options = await repo.lyricsOptions(candidates: candidates)
+        #expect(options.map(\.source) == [.cache])
+        #expect(options.first?.result.syncedLyrics == "[00:01.00] words")
+        #expect(options.first?.label == "Mine")
+        #expect(options.first?.timingMayDrift == false)
+    }
+
     // MARK: - Flags and caps
 
     @Test("a result with no synced timings is never flagged as having drifting ones")
