@@ -366,6 +366,64 @@ struct LyricsOptionsTests {
         #expect(options.first?.timingMayDrift == false)
     }
 
+    // MARK: - One catalog, several rows
+
+    private static func catalogRow(_ id: Int, album: String, synced: String?, plain: String = "words") -> LyricsResult {
+        LyricsResult(
+            id: id, trackName: "Song", artistName: Self.artist, albumName: album, duration: 200,
+            plainLyrics: plain, syncedLyrics: synced)
+    }
+
+    @Test("LRCLIB rows with identical synced text are one choice, whatever album they sit on")
+    func identicalRowsCollapse() async {
+        let rows = [
+            Self.catalogRow(1, album: "Single", synced: "[00:01.00] same"),
+            Self.catalogRow(2, album: "Album", synced: "[00:01.00] same"),
+            Self.catalogRow(3, album: "Live", synced: "[00:02.00] other"),
+        ]
+        let repo = repository(lrclib: .init(structured: ["Song": rows]))
+        let options = await repo.lyricsOptions(candidates: [Track(title: "Song", artist: Self.artist, duration: 200)])
+        #expect(options.map(\.result.id) == [1, 3])
+    }
+
+    @Test("the merge does not depend on the order the catalog lists rows in, even over a cached copy that lost its timings")
+    func mergeIsOrderIndependent() async {
+        let candidates = [Track(title: "Song", artist: Self.artist, duration: 200)]
+        let synced = "[00:01.00] w"
+        let first = Fakes.row(1, "Song", artist: Self.artist, plain: "w", synced: synced, duration: 230)
+        let second = Fakes.row(2, "Song", artist: Self.artist, plain: "w", synced: synced, duration: 230)
+        let cache = Fakes.StoringCache()
+        _ = await repository(cache: cache, lrclib: .init(exact: ["Song": first])).fetchLyrics(candidates: candidates)
+        for rows in [[second, first], [first, second]] {
+            let options = await repository(cache: cache, lrclib: .init(structured: ["Song": rows]))
+                .lyricsOptions(candidates: candidates)
+            #expect(options.count == 1)
+        }
+    }
+
+    @Test("equal synced text is not enough when the plain text differs, because that is what shows if the timings do not parse")
+    func differentPlainTextStaysApart() async {
+        let rows = [
+            Self.catalogRow(1, album: "A", synced: "not lrc", plain: "one"),
+            Self.catalogRow(2, album: "B", synced: "not lrc", plain: "two"),
+            Self.catalogRow(3, album: "C", synced: "not lrc", plain: "one"),
+        ]
+        let repo = repository(lrclib: .init(structured: ["Song": rows]))
+        let options = await repo.lyricsOptions(candidates: [Track(title: "Song", artist: Self.artist, duration: 200)])
+        #expect(options.map(\.result.id) == [1, 2])
+    }
+
+    @Test("rows that carry no synced text are never merged by their plain text alone")
+    func plainOnlyRowsStayApart() async {
+        let rows = [
+            Self.catalogRow(1, album: "Single", synced: nil),
+            Self.catalogRow(2, album: "Album", synced: nil),
+        ]
+        let repo = repository(lrclib: .init(structured: ["Song": rows]))
+        let options = await repo.lyricsOptions(candidates: [Track(title: "Song", artist: Self.artist, duration: 200)])
+        #expect(options.map(\.result.id) == [1, 2])
+    }
+
     // MARK: - Flags and caps
 
     @Test("a result with no synced timings is never flagged as having drifting ones")
