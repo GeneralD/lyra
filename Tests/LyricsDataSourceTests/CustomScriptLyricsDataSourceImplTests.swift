@@ -4,6 +4,7 @@ import Domain
 import Files
 import Foundation
 import Testing
+import os
 
 @testable import LyricsDataSource
 
@@ -492,11 +493,10 @@ struct CustomScriptMultiResultTests {
     }
 }
 
-private final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    func increment() { lock.lock(); count += 1; lock.unlock() }
-    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+private final class Counter: Sendable {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    func increment() { count.withLock { $0 += 1 } }
+    var value: Int { count.withLock { $0 } }
 }
 
 /// Builds a `CustomScriptLyricsDataSourceImpl` with `[lyrics]` config values supplied via

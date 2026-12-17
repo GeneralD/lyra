@@ -361,7 +361,13 @@ struct LyricsOptionsTests {
 
     @Test("automatic resolution does not start asking the script for more than one lookup per candidate")
     func automaticSpawnsOncePerCandidate() async {
-        let script = Fakes.Script(byTitle: ["Song": [.init(result: Fakes.row(nil, "Song", plain: "a")), .init(result: Fakes.row(nil, "Song", plain: "b"))]])
+        let script = Fakes.Script(
+            byTitle: [
+                "Song": [
+                    .init(result: Fakes.row(nil, "Song", plain: "a")),
+                    .init(result: Fakes.row(nil, "Song", plain: "b")),
+                ]
+            ])
         _ = await repository(script: script).fetchLyrics(candidates: [Track(title: "Song", artist: Self.artist)])
         #expect(script.calls == 1)
     }
