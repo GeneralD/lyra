@@ -318,8 +318,12 @@ user-defined script as a last resort before giving up and showing the raw
 
 ```toml
 [lyrics]
+# argv array, absolute path first; $LYRA_CONFIG_DIR is expanded by lyra.
 fallback_command = ["/usr/bin/python3", "$LYRA_CONFIG_DIR/scripts/lyrics-fallback.py"]
-timeout_ms = 5000
+# How long lyra waits for the whole run. A single script is fine with the
+# default (5000); a dispatcher that asks several sites at once needs more than
+# its slowest source (see "Composing multiple sources" below).
+timeout_ms = 15_000
 ```
 
 - `fallback_command` — an argv array (not a shell string). The first element
