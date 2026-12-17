@@ -212,6 +212,10 @@ extension TrackInteractorImpl: TrackInteractor {
     public var artworkStyle: ArtworkStyle {
         configService.appStyle.artwork
     }
+
+    public var menuBarStyle: MenuBarStyle {
+        configService.appStyle.menuBar
+    }
 }
 
 extension TrackInteractorImpl {

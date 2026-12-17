@@ -90,6 +90,7 @@ extension ConfigRepositoryImpl: ConfigRepository {
                     ? min(max(config.occlusionPause.threshold.value, 0.1), 1)
                     : 0.9
             ),
+            menuBar: MenuBarStyle(enabled: config.menubar.enabled),
             wallpaper: config.wallpaper.map { cfg in
                 WallpaperStyle(
                     items: cfg.items.map {

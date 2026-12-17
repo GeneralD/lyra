@@ -141,7 +141,7 @@ Alternative paths: `~/.lyra/config.toml`, `$XDG_CONFIG_HOME/lyra/config.toml`
 
 The daemon watches the config directory for edits and re-validates on every save — no `lyra restart` needed to pick up a config file change. Saves are debounced briefly to coalesce rapid writes, then applied automatically. The watch arms even when no config file exists yet, so a config created after the daemon starts (via `lyra config init` or a manual save) is picked up without a restart, as long as its directory (`~/.config/lyra`) already exists.
 
-This now covers every visual element: config validation, the header and lyrics styling (fonts, colors, sizes, decode effect, and artwork all re-render live), the lyrics `[lyrics] fallback_command`/`timeout_ms` settings (re-read on every fallback invocation), the ripple and spectrum overlays (their styling and their `enabled` toggle both take effect live), the wallpaper source (swapping the video, changing playback mode, or removing it entirely all apply live without blacking out the overlay), the screen selection (`[screen]` selector and debounce), and `[occlusion_pause]` (toggling `enabled` or changing `threshold` takes effect on the next re-evaluation, and disabling it resumes rendering immediately). No `lyra restart` is required for any config edit.
+This now covers every visual element: config validation, the header and lyrics styling (fonts, colors, sizes, decode effect, and artwork all re-render live), the lyrics `[lyrics] fallback_command`/`timeout_ms` settings (re-read on every fallback invocation), the ripple and spectrum overlays (their styling and their `enabled` toggle both take effect live), the wallpaper source (swapping the video, changing playback mode, or removing it entirely all apply live without blacking out the overlay), the screen selection (`[screen]` selector and debounce), the `[menubar]` item (toggling `enabled` shows or hides it), and `[occlusion_pause]` (toggling `enabled` or changing `threshold` takes effect on the next re-evaluation, and disabling it resumes rendering immediately). No `lyra restart` is required for any config edit.
 
 If an edit breaks the config's required structure (invalid TOML/JSON, or bad values in the core text/wallpaper/spectrum sections), lyra keeps the last valid style in effect rather than falling back to defaults or crashing. Since a background daemon has no visible terminal to log an error to, a small amber "shattered" sphere appears in the corner of the overlay to flag that the last edit wasn't applied — fix the file and save again to clear it.
 
@@ -205,6 +205,14 @@ Opt-in. Pauses rendering (the display link, wallpaper playback, and the ripple/s
 |---|---|---|---|
 | `enabled` | boolean | `false` | Set to `true` to pause rendering once window coverage reaches `threshold` |
 | `threshold` | number | `0.9` | Fraction (0–1) of the selected screen's visible area that must be covered by other windows to trigger pause. Resumes once coverage drops to `threshold - 0.05` (hysteresis, avoids flicker at the boundary). Clamped to `0.1`–`1.0` |
+
+### `[menubar]`
+
+A menu bar item for choosing the lyrics of the track that is playing. Open it to see every candidate lyra found (cached, LRCLIB exact and search matches, and each result of your `[lyrics] fallback_command` script) and pick one; the pick is remembered for that song across restarts. **Reset to automatic** forgets it. Candidates that did not pass lyra's title/artist check are listed too, marked `unverified`, and `timing may drift` means the synced timings run off the song's length.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean | `true` | Set to `false` to hide the menu bar item. Takes effect live |
 
 ### `[ripple]`
 
