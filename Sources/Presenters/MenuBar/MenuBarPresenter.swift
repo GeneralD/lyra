@@ -24,6 +24,9 @@ public final class MenuBarPresenter: ObservableObject {
     /// the sources that nobody waits for any more do not pile up.
     private(set) var listing: Task<Void, Never>?
     private var isOpen = false
+    /// Title and artist of the last update, to tell a new track from a later update of the
+    /// same one.
+    private var lastTrack: TrackKey?
     /// Moves on every open and every stop, so a listing that finishes after the menu was
     /// opened again, or after `stop()`, is dropped instead of replacing what is current.
     private var generation = 0
@@ -36,11 +39,12 @@ public final class MenuBarPresenter: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.applyStyle() }
             .store(in: &cancellables)
-        // A track change leaves the options on the menu describing a track that is gone; a
-        // click on one would store its lyrics for the track that plays now.
+        // A new track leaves the options on the menu describing a track that is gone. The
+        // interactor refuses a click on one, and the menu is made for the new track so the
+        // person is not left looking at the old one.
         interactor.trackChange
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.trackChanged() }
+            .sink { [weak self] in self?.trackChanged(to: TrackKey(title: $0.title, artist: $0.artist)) }
             .store(in: &cancellables)
         applyStyle()
     }
@@ -50,6 +54,7 @@ public final class MenuBarPresenter: ObservableObject {
         listing?.cancel()
         listing = nil
         isOpen = false
+        lastTrack = nil
         generation += 1
         choices = nil
         menu = .idle
@@ -62,20 +67,25 @@ public final class MenuBarPresenter: ObservableObject {
         list()
     }
 
+    /// The menu closed. Nobody waits for the listing any more, so it stops; the options stay,
+    /// because AppKit may close the menu before it sends the click that chose one.
     public func menuDidClose() {
         isOpen = false
+        listing?.cancel()
+        listing = nil
+        generation += 1
     }
 
     /// The person picked the entry at `index`.
     public func choose(_ index: Int) {
-        guard let option = choices?.options[safe: index] else { return }
-        Task { [interactor] in await interactor.select(option) }
+        guard let choices, let option = choices.options[safe: index] else { return }
+        Task { [interactor] in await interactor.select(option, in: choices) }
     }
 
     /// The person asked for automatic resolution again.
     public func reset() {
-        guard case .choices(_, canReset: true) = menu else { return }
-        Task { [interactor] in await interactor.resetSelection() }
+        guard case .choices(_, canReset: true) = menu, let choices else { return }
+        Task { [interactor] in await interactor.resetSelection(in: choices) }
     }
 
     private func list() {
@@ -95,14 +105,24 @@ public final class MenuBarPresenter: ObservableObject {
         menu = found.map(Self.menu(for:)) ?? .idle
     }
 
-    /// An open menu lists again for the new track; a closed one forgets the old track's options.
-    private func trackChanged() {
-        guard menu != .idle else { return }
-        guard !isOpen else { return list() }
-        listing?.cancel()
-        generation += 1
-        choices = nil
-        menu = .idle
+    /// A different track makes an open menu list again and a closed one forget the old
+    /// track's options. An update of the same track changes neither, except for an open
+    /// menu with nothing listed: the track may only now have been resolved, and asking
+    /// before that costs no probe.
+    private func trackChanged(to track: TrackKey) {
+        let isNew = track != lastTrack
+        lastTrack = track
+        guard isOpen else {
+            guard isNew, menu != .idle else { return }
+            listing?.cancel()
+            listing = nil
+            generation += 1
+            choices = nil
+            menu = .idle
+            return
+        }
+        guard isNew || menu == .idle else { return }
+        list()
     }
 
     private func applyStyle() {
@@ -162,4 +182,9 @@ extension Array {
     fileprivate subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
     }
+}
+
+private struct TrackKey: Equatable {
+    let title: String?
+    let artist: String?
 }

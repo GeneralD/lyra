@@ -477,6 +477,21 @@ struct CustomScriptMultiResultTests {
         #expect(entries.first?.label == nil)
     }
 
+    @Test("a results array with no usable entry leaves the single-object reply in force")
+    func unusableResultsKeepTopLevel() async {
+        let entries = await all(
+            #"{"track_name":"Song","plain_lyrics":"la","results":[{}]}"#)
+        #expect(entries.map(\.result.plainLyrics) == ["la"])
+    }
+
+    @Test("a results array with one usable entry shows that entry and not the top-level fields")
+    func usableNeighbourWins() async {
+        let entries = await all(
+            #"{"track_name":"Top","plain_lyrics":"top","results":[{}, {"track_name":"Listed","plain_lyrics":"listed"}]}"#
+        )
+        #expect(entries.map(\.result.trackName) == ["Listed"])
+    }
+
     @Test("a wrongly typed synced_lyrics is ignored, not read as lyrics")
     func wrongTypedSyncedIgnored() async {
         let entries = await all(#"{"track_name":"Song","plain_lyrics":"la","synced_lyrics":["a"]}"#)

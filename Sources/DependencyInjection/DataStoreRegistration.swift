@@ -53,10 +53,15 @@ private struct NoopLyricsDataStore: LyricsDataStore {
     func write(title: String, artist: String, result: LyricsResult) async throws {}
 }
 
+// A pick that cannot be saved must say so: the repository turns a thrown error into
+// `false`, and the interactor then leaves the screen alone instead of showing lyrics the
+// next lookup would replace.
+private struct ChoiceStoreUnavailable: Error {}
+
 private struct NoopLyricsChoiceDataStore: LyricsChoiceDataStore {
     func read(title: String, artist: String) async -> LyricsResult? { nil }
-    func write(title: String, artist: String, result: LyricsResult) async throws {}
-    func delete(title: String, artist: String) async throws {}
+    func write(title: String, artist: String, result: LyricsResult) async throws { throw ChoiceStoreUnavailable() }
+    func delete(title: String, artist: String) async throws { throw ChoiceStoreUnavailable() }
 }
 
 private struct NoopWallpaperCache: WallpaperCacheStore {

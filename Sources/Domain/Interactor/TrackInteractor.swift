@@ -19,20 +19,22 @@ public protocol TrackInteractor: Sendable {
     /// `nil` while no track is resolved yet. Costs a full probe of every lyrics source,
     /// so call it when a person asks, not on every track change.
     func lyricsChoices() async -> LyricsChoices?
-    /// Makes `option` the lyrics of the track on screen, now and on every later play of
-    /// it. The new lyrics arrive through `trackChange`.
-    func select(_ option: LyricsOption) async
-    /// Forgets the pick for the track on screen so automatic resolution decides again.
-    /// The lyrics that result arrive through `trackChange`.
-    func resetSelection() async
+    /// Makes `option`, one of `choices`, the lyrics of the track those choices were listed
+    /// for, now and on every later play of it. The new lyrics arrive through
+    /// `trackChange`. Does nothing once another track is on screen.
+    func select(_ option: LyricsOption, in choices: LyricsChoices) async
+    /// Forgets the pick for the track `choices` were listed for so automatic resolution
+    /// decides again. The lyrics that result arrive through `trackChange`. Does nothing
+    /// once another track is on screen.
+    func resetSelection(in choices: LyricsChoices) async
 }
 
 extension TrackInteractor {
     /// An interactor that does not read the config shows no menu bar item.
     public var menuBarStyle: MenuBarStyle { .init(enabled: false) }
     public func lyricsChoices() async -> LyricsChoices? { nil }
-    public func select(_ option: LyricsOption) async {}
-    public func resetSelection() async {}
+    public func select(_ option: LyricsOption, in choices: LyricsChoices) async {}
+    public func resetSelection(in choices: LyricsChoices) async {}
 }
 
 public enum TrackInteractorKey: TestDependencyKey {

@@ -55,8 +55,8 @@ private final class StubTrackInteractor: TrackInteractor, @unchecked Sendable {
         return answer
     }
 
-    func select(_ option: LyricsOption) async { selected.append(option) }
-    func resetSelection() async { resets.append(()) }
+    func select(_ option: LyricsOption, in choices: LyricsChoices) async { selected.append(option) }
+    func resetSelection(in choices: LyricsChoices) async { resets.append(()) }
 }
 
 /// A config interactor that counts how many times its reload pings are subscribed to.
@@ -234,7 +234,10 @@ struct MenuBarPresenterTests {
         await interactor.askStarted.waitForCount(1)
         let firstListing = presenter.listing
         presenter.menuWillOpen()
-        await settle(presenter.$menu) { $0 != .loading }
+        // Held until the second listing's row is on the menu: only then does the first one end.
+        await settle(presenter.$menu) {
+            if case .choices(let entries, _) = $0 { entries.first?.title == "Second" } else { false }
+        }
         interactor.release.append(())
         // The held first listing ends after the second; nothing it found reaches the menu.
         await firstListing?.value
@@ -260,6 +263,8 @@ struct MenuBarPresenterTests {
         interactor.release.append(())
         await listing?.value
 
+        // The held ask saw the cancel that stop sent, and nothing it found reached the menu.
+        #expect(interactor.cancelledAsks.count == 1)
         #expect(presenter.menu == .idle)
     }
 
@@ -338,6 +343,70 @@ struct MenuBarPresenterTests {
         #expect(interactor.cancelledAsks.count == 1)
         presenter.stop()
         #expect(presenter.listing == nil)
+    }
+
+    @Test("closing the menu cancels the listing still running and drops what it finds")
+    func closeCancelsListing() async {
+        let choices = LyricsChoices(options: [option("A")], selectedIndex: nil)
+        let interactor = StubTrackInteractor(answers: [choices], holdFirst: true)
+        let presenter = makePresenter(interactor)
+        presenter.start()
+        defer { presenter.stop() }
+        presenter.menuWillOpen()
+        await interactor.askStarted.waitForCount(1)
+        let listing = presenter.listing
+
+        presenter.menuDidClose()
+        interactor.release.append(())
+        await listing?.value
+
+        #expect(presenter.listing == nil)
+        #expect(interactor.cancelledAsks.count == 1)
+        #expect(presenter.menu == .loading)
+    }
+
+    @Test("an update of the track already listed does not list again, and a choice carries the choices it came from")
+    func sameTrackUpdateKeepsListing() async {
+        let first = LyricsChoices(options: [option("Old")], selectedIndex: nil, resolution: 7)
+        let second = LyricsChoices(options: [option("New")], selectedIndex: nil)
+        let interactor = StubTrackInteractor(answers: [first, second])
+        let presenter = makePresenter(interactor)
+        presenter.start()
+        defer { presenter.stop() }
+        presenter.menuWillOpen()
+        await settle(presenter.$menu) { if case .choices = $0 { true } else { false } }
+        let update = TrackUpdate(title: "Next", artist: "B", lyrics: nil, lyricsState: .loading)
+        // The first report of a track is a boundary; relisted answers are consumed by it.
+        interactor.updates.send(update)
+        await settle(presenter.$menu) {
+            if case .choices(let entries, _) = $0 { entries.first?.title == "New" } else { false }
+        }
+        let listing = presenter.listing
+        await listing?.value
+
+        // A later update of the same track (its lyrics arriving) lists nothing again.
+        interactor.updates.send(TrackUpdate(title: "Next", artist: "B", lyrics: nil, lyricsState: .resolved))
+        await flushMainQueue()
+        #expect(presenter.listing == listing)
+
+        presenter.choose(0)
+        await interactor.selected.waitForCount(1)
+        #expect(interactor.selected.values.map(\.result.trackName) == ["New"])
+    }
+
+    @Test("an open menu that listed nothing is listed again once the track resolves")
+    func openIdleMenuRefreshes() async {
+        let choices = LyricsChoices(options: [option("A")], selectedIndex: nil)
+        let interactor = StubTrackInteractor(answers: [nil, choices])
+        let presenter = makePresenter(interactor)
+        presenter.start()
+        defer { presenter.stop() }
+        presenter.menuWillOpen()
+        await presenter.listing?.value
+        #expect(presenter.menu == .idle)
+
+        interactor.updates.send(TrackUpdate(title: "Song", artist: "B", lyrics: nil, lyricsState: .resolved))
+        await settle(presenter.$menu) { if case .choices = $0 { true } else { false } }
     }
 
     @Test("a source-less track shows that nothing was found")
