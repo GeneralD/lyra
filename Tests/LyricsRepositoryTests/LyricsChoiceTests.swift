@@ -93,6 +93,20 @@ struct LyricsChoiceTests {
         #expect(choices.selectedIndex == 1)
     }
 
+    @Test("a pick stored from a row that was merged into an identical one still marks that entry")
+    func pickOfMergedRowMarksSurvivor() async {
+        func row(_ id: Int, _ album: String) -> LyricsResult {
+            LyricsResult(
+                id: id, trackName: "Song", artistName: "Artist", albumName: album, duration: 200,
+                plainLyrics: "words", syncedLyrics: "[00:01.00] same")
+        }
+        let store = Fakes.ChoiceStore(stored: ["Raw Title (Official)|Raw Channel": row(2, "Album")])
+        let repo = repository(choices: store, lrclib: .init(structured: ["Song": [row(1, "Single"), row(2, "Album")]]))
+        let choices = await repo.lyricsChoices(for: raw, candidates: candidates)
+        #expect(choices.options.map(\.result.id) == [1])
+        #expect(choices.selectedIndex == 0)
+    }
+
     @Test("a pick that no source returns any more is listed first, so what is on screen is always a choice")
     func vanishedPickListed() async {
         let picked = Fakes.row(nil, "Song", plain: "from a script that has since changed")

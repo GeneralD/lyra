@@ -135,12 +135,18 @@ public final class MenuBarPresenter: ObservableObject {
 extension MenuBarPresenter {
     private static func menu(for choices: LyricsChoices) -> LyricsMenu {
         guard !choices.options.isEmpty else { return .empty }
+        // Rows that read the same are told apart by the album and the length, which is
+        // what separates one catalog row from another; a row that is already unique keeps
+        // the short form.
+        let rows = choices.options.map { (title: title(of: $0), detail: detail(of: $0)) }
         return .choices(
             choices.options.enumerated().map { index, option in
-                LyricsMenuEntry(
+                let row = rows[index]
+                let isAmbiguous = rows.filter { $0 == row }.count > 1
+                return LyricsMenuEntry(
                     index: index,
-                    title: title(of: option),
-                    detail: detail(of: option),
+                    title: row.title,
+                    detail: isAmbiguous ? ([row.detail] + provenance(of: option)).joined(separator: " · ") : row.detail,
                     isSelected: index == choices.selectedIndex
                 )
             },
@@ -166,6 +172,19 @@ extension MenuBarPresenter {
         ]
         .compactMap { $0 }
         .joined(separator: " · ")
+    }
+
+    // The album and the length of the row the lyrics came from, where it said.
+    private static func provenance(of option: LyricsOption) -> [String] {
+        [
+            option.result.albumName.flatMap { $0.isEmpty ? nil : $0 },
+            option.result.duration.flatMap { $0.isFinite && $0 >= 0 ? length(of: $0) : nil },
+        ].compactMap { $0 }
+    }
+
+    private static func length(of seconds: Double) -> String {
+        let whole = Int(seconds.rounded())
+        return "\(whole / 60):\(whole % 60 < 10 ? "0" : "")\(whole % 60)"
     }
 
     private static func source(of source: LyricsOption.Source) -> String {
