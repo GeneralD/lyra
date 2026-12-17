@@ -30,6 +30,11 @@ private func automatic(for track: Track) -> LyricsResult {
 }
 private let picked = LyricsResult(trackName: "Picked Song", artistName: "Picked Artist", syncedLyrics: "picked")
 
+private struct Listing: Equatable, Sendable {
+    let track: Track
+    let candidates: [Track]
+}
+
 private func option(_ result: LyricsResult) -> LyricsOption {
     LyricsOption(
         result: result, source: .customScript, verification: .verified,
@@ -47,6 +52,7 @@ private final class PickableLyricsUseCase: LyricsUseCase, @unchecked Sendable {
         var reset: [Track] = []
         var fetchCount = 0
         var choicesCount = 0
+        var listings: [Listing] = []
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -54,6 +60,7 @@ private final class PickableLyricsUseCase: LyricsUseCase, @unchecked Sendable {
     let holdFetchAt: Int?
     let holdFirstChoices: Bool
     let holdSelectAt: Int?
+    let listedOptions: [LyricsOption]?
     let fetchStarted = Collector<Void>()
     let fetchRelease = Collector<Void>()
     let choicesStarted = Collector<Void>()
@@ -63,18 +70,20 @@ private final class PickableLyricsUseCase: LyricsUseCase, @unchecked Sendable {
 
     init(
         stores: Bool = true, holdFetchAt: Int? = nil, holdFirstChoices: Bool = false,
-        holdSelectAt: Int? = nil, pins: [String: LyricsResult] = [:]
+        holdSelectAt: Int? = nil, pins: [String: LyricsResult] = [:], listedOptions: [LyricsOption]? = nil
     ) {
         self.stores = stores
         self.holdFetchAt = holdFetchAt
         self.holdFirstChoices = holdFirstChoices
         self.holdSelectAt = holdSelectAt
+        self.listedOptions = listedOptions
         state = OSAllocatedUnfairLock(initialState: State(pins: pins))
     }
 
     var fetches: [Track] { state.withLock { $0.fetches } }
     var selected: [Track] { state.withLock { $0.selected } }
     var reset: [Track] { state.withLock { $0.reset } }
+    var listings: [Listing] { state.withLock { $0.listings } }
 
     func fetchLyrics(track: Track) async -> LyricsResult { automatic(for: track) }
     func fetchLyrics(candidates: [Track]) async -> LyricsResult { automatic(for: candidates[0]) }
@@ -96,9 +105,11 @@ private final class PickableLyricsUseCase: LyricsUseCase, @unchecked Sendable {
     func lyricsChoices(for track: Track, candidates: [Track]) async -> LyricsChoices {
         let index = state.withLock { state -> Int in
             state.choicesCount += 1
+            state.listings.append(Listing(track: track, candidates: candidates))
             return state.choicesCount
         }
-        let listed = LyricsChoices(options: [option(automatic(for: rawTrack)), option(picked)], selectedIndex: nil)
+        let listed = LyricsChoices(
+            options: listedOptions ?? [option(automatic(for: rawTrack)), option(picked)], selectedIndex: nil)
         guard holdFirstChoices, index == 1 else { return listed }
         choicesStarted.append(())
         await choicesRelease.waitForCount(1)
@@ -142,7 +153,8 @@ private let rawTrack = Track(title: "Raw Title", artist: "Raw Artist")
 private let resolvedCandidates = [Track(title: "Song", artist: "Artist")]
 
 private func makeInteractor(
-    playback: PullRecordingPlaybackUseCase, lyrics: PickableLyricsUseCase
+    playback: PullRecordingPlaybackUseCase, lyrics: PickableLyricsUseCase,
+    resolution: TrackResolutionState = TrackResolutionState()
 ) -> TrackInteractorImpl {
     withDependencies {
         $0.continuousClock = ImmediateClock()
@@ -151,9 +163,18 @@ private func makeInteractor(
         $0.lyricsUseCase = lyrics
         $0.configUseCase = StubConfigUseCase()
     } operation: {
-        TrackInteractorImpl()
+        TrackInteractorImpl(resolution: resolution)
     }
 }
+
+/// The choices of the track on screen, listed the way the menu does when it opens.
+private func listed(_ interactor: TrackInteractorImpl) async throws -> LyricsChoices {
+    try #require(await interactor.lyricsChoices())
+}
+
+private let nextNowPlaying = NowPlaying(
+    title: "Next Title", artist: "Next Artist", artworkData: nil,
+    duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil)
 
 private func isResolved(_ update: TrackUpdate) -> Bool { update.lyricsState == .resolved }
 
@@ -169,7 +190,7 @@ struct TrackInteractorChoiceTests {
         #expect(await interactor.lyricsChoices() == nil)
     }
 
-    @Test("the choices are the use case's, asked for the raw track and the resolved candidates")
+    @Test("the choices are the use case's, listed for the raw track and the resolved candidates")
     func choicesForTheTrackOnScreen() async throws {
         let lyrics = PickableLyricsUseCase()
         let interactor = makeInteractor(playback: PullRecordingPlaybackUseCase(current: rawNowPlaying), lyrics: lyrics)
@@ -178,8 +199,11 @@ struct TrackInteractorChoiceTests {
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
 
-        let choices = try #require(await interactor.lyricsChoices())
+        let choices = try await listed(interactor)
         #expect(choices.options.map(\.result) == [automatic(for: rawTrack), picked])
+        // The listing is keyed by the raw track (where a pick is stored) and searched with the
+        // resolved candidates; the playback lookup is a separate call.
+        #expect(lyrics.listings == [Listing(track: rawTrack, candidates: resolvedCandidates)])
         #expect(lyrics.fetches == [rawTrack])
     }
 
@@ -195,14 +219,33 @@ struct TrackInteractorChoiceTests {
 
         async let choices = interactor.lyricsChoices()
         await lyrics.choicesStarted.waitForCount(1)
-        playback.send(
-            NowPlaying(
-                title: "Next Title", artist: "Next Artist", artworkData: nil,
-                duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
-        try #require(await playback.waitUntilIngested())
-        await lyrics.choicesRelease.append(())
+        playback.send(nextNowPlaying)
+        let ingested = await playback.waitUntilIngested()
+        lyrics.choicesRelease.append(())
+        try #require(ingested)
 
         #expect(await choices == nil)
+    }
+
+    @Test("an option that shows nothing is not offered, and the others keep their place and their check mark")
+    func unrenderableNotOffered() async throws {
+        let broken = option(LyricsResult(trackName: "Broken", syncedLyrics: ""))
+        let lyrics = PickableLyricsUseCase(
+            listedOptions: [option(automatic(for: rawTrack)), broken, option(picked)])
+        let interactor = makeInteractor(playback: PullRecordingPlaybackUseCase(current: rawNowPlaying), lyrics: lyrics)
+        let collector = Collector<TrackUpdate>()
+        let cancellable = interactor.trackChange.sink { collector.append($0) }
+        defer { cancellable.cancel() }
+        _ = try #require(await collector.waitFor(predicate: isResolved))
+        let choices = try await listed(interactor)
+        let before = collector.count
+
+        #expect(choices.options.map(\.result) == [automatic(for: rawTrack), picked])
+
+        // Picking one anyway (a stale menu, a hand-built call) stores nothing and shows nothing.
+        await interactor.select(broken, in: choices)
+        #expect(lyrics.selected.isEmpty)
+        #expect(collector.count == before)
     }
 
     @Test("selecting publishes the picked lyrics for the track on screen and stores them for its raw track")
@@ -213,9 +256,10 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
+        let choices = try await listed(interactor)
         let before = collector.count
 
-        await interactor.select(option(picked))
+        await interactor.select(option(picked), in: choices)
 
         #expect(collector.count == before + 1)
         #expect(collector.last?.title == "Picked Song")
@@ -233,8 +277,9 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
+        let choices = try await listed(interactor)
 
-        await interactor.select(option(LyricsResult(trackName: "", syncedLyrics: "anonymous")))
+        await interactor.select(option(LyricsResult(trackName: "", syncedLyrics: "anonymous")), in: choices)
 
         #expect(collector.last?.title == "Raw Title")
         #expect(collector.last?.artist == "Raw Artist")
@@ -248,10 +293,11 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
+        let choices = try await listed(interactor)
         let before = collector.count
 
-        await interactor.select(option(picked))
-        await interactor.resetSelection()
+        await interactor.select(option(picked), in: choices)
+        await interactor.resetSelection(in: choices)
 
         #expect(collector.count == before)
     }
@@ -264,10 +310,11 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
-        await interactor.select(option(picked))
+        let choices = try await listed(interactor)
+        await interactor.select(option(picked), in: choices)
         let before = collector.count
 
-        await interactor.resetSelection()
+        await interactor.resetSelection(in: choices)
 
         #expect(collector.count == before + 1)
         #expect(collector.last?.title == "Auto Raw Title")
@@ -285,9 +332,10 @@ struct TrackInteractorChoiceTests {
         // The lookup has read its answer (the automatic lyrics) and is held before it
         // returns it; the track is known, so the person can pick.
         await lyrics.fetchStarted.waitForCount(1)
+        let choices = try await listed(interactor)
 
-        await interactor.select(option(picked))
-        await lyrics.fetchRelease.append(())
+        await interactor.select(option(picked), in: choices)
+        lyrics.fetchRelease.append(())
         // The pick is published at once; the held lookup then finishes, notices the pick
         // landed while it ran, and looks again — a second `Picked Song`.
         await collector.settle { $0.filter { isResolved($0) && $0.title == "Picked Song" }.count >= 2 }
@@ -306,16 +354,15 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
+        let choices = try await listed(interactor)
 
-        async let selection: Void = interactor.select(option(picked))
+        async let selection: Void = interactor.select(option(picked), in: choices)
         await lyrics.selectStarted.waitForCount(1)
-        playback.send(
-            NowPlaying(
-                title: "Next Title", artist: "Next Artist", artworkData: nil,
-                duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
-        try #require(await playback.waitUntilIngested())
-        await lyrics.selectRelease.append(())
+        playback.send(nextNowPlaying)
+        let ingested = await playback.waitUntilIngested()
+        lyrics.selectRelease.append(())
         await selection
+        try #require(ingested)
         await collector.settle { $0.filter(isResolved).count >= 2 }
 
         // The pick is stored (for the track it was made for) but never reached the screen.
@@ -332,18 +379,20 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
-        await interactor.select(option(picked))
+        let choices = try await listed(interactor)
+        await interactor.select(option(picked), in: choices)
 
-        async let reset: Void = interactor.resetSelection()
+        async let reset: Void = interactor.resetSelection(in: choices)
         await lyrics.fetchStarted.waitForCount(1)
-        playback.send(
-            NowPlaying(
-                title: "Next Title", artist: "Next Artist", artworkData: nil,
-                duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil))
-        try #require(await playback.waitUntilIngested())
-        _ = try #require(await collector.waitFor { $0.title == "Auto Next Title" })
-        await lyrics.fetchRelease.append(())
+        playback.send(nextNowPlaying)
+        let ingested = await playback.waitUntilIngested()
+        let next = await collector.waitFor { $0.title == "Auto Next Title" }
+        // Released before anything is required: a missing update must fail the test, not
+        // leave the held fetch (and with it the `async let` above) waiting past the limit.
+        lyrics.fetchRelease.append(())
         await reset
+        try #require(ingested)
+        _ = try #require(next)
 
         // The held reset fetched the first track's automatic lyrics; only the initial resolution
         // ever showed them.
@@ -360,19 +409,21 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
-        await interactor.select(option(picked))
+        let choices = try await listed(interactor)
+        await interactor.select(option(picked), in: choices)
 
-        async let reset: Void = interactor.resetSelection()
+        async let reset: Void = interactor.resetSelection(in: choices)
         await lyrics.fetchStarted.waitForCount(1)
         playback.send(nil)
-        _ = try #require(await collector.waitFor { $0.lyricsState == .idle })
-        await lyrics.fetchRelease.append(())
+        let cleared = await collector.waitFor { $0.lyricsState == .idle }
+        lyrics.fetchRelease.append(())
         await reset
+        _ = try #require(cleared)
 
         #expect(collector.last?.lyricsState == .idle)
     }
 
-    @Test("after the display clears there is no track to choose for")
+    @Test("after the display clears there is no track to choose for, and an old menu changes nothing")
     func nothingToChooseAfterIdle() async throws {
         let lyrics = PickableLyricsUseCase()
         let playback = PullRecordingPlaybackUseCase(current: rawNowPlaying)
@@ -381,14 +432,17 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
+        let choices = try await listed(interactor)
         playback.send(nil)
         _ = try #require(await collector.waitFor { $0.lyricsState == .idle })
         let before = collector.count
 
-        await interactor.select(option(picked))
+        await interactor.select(option(picked), in: choices)
+        await interactor.resetSelection(in: choices)
 
         #expect(await interactor.lyricsChoices() == nil)
         #expect(lyrics.selected.isEmpty)
+        #expect(lyrics.reset.isEmpty)
         #expect(collector.count == before)
     }
 
@@ -401,6 +455,7 @@ struct TrackInteractorChoiceTests {
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
+        let choices = try await listed(interactor)
 
         playback.send(
             NowPlaying(
@@ -409,11 +464,79 @@ struct TrackInteractorChoiceTests {
         _ = try #require(await collector.waitFor { $0.title == "No Artist" })
         let before = collector.count
 
-        await interactor.select(option(picked))
+        await interactor.select(option(picked), in: choices)
 
         #expect(await interactor.lyricsChoices() == nil)
         #expect(lyrics.selected.isEmpty)
         #expect(collector.count == before)
+    }
+
+    @Test("a report that names the artist after one that had none resolves the track, and has choices")
+    func artistArrivesLater() async throws {
+        let lyrics = PickableLyricsUseCase()
+        let playback = PullRecordingPlaybackUseCase(current: rawNowPlaying)
+        let interactor = makeInteractor(playback: playback, lyrics: lyrics)
+        let collector = Collector<TrackUpdate>()
+        let cancellable = interactor.trackChange.sink { collector.append($0) }
+        defer { cancellable.cancel() }
+        _ = try #require(await collector.waitFor(predicate: isResolved))
+        func report(artist: String?) -> NowPlaying {
+            NowPlaying(
+                title: "Late Song", artist: artist, artworkData: nil,
+                duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil)
+        }
+
+        playback.send(report(artist: nil))
+        _ = try #require(await collector.waitFor { $0.title == "Late Song" })
+        #expect(await interactor.lyricsChoices() == nil)
+
+        playback.send(report(artist: "Late Artist"))
+        _ = try #require(await collector.waitFor { $0.title == "Auto Late Song" })
+
+        #expect(try await listed(interactor).options.isEmpty == false)
+    }
+
+    @Test("a mute report that drops the artist is the same track, not a new one")
+    func artistDroppedIsSameTrack() async throws {
+        let named = NowPlaying(
+            title: "Song", artist: "Artist", artworkData: nil,
+            duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil)
+        let muted = NowPlaying(
+            title: "Song", artist: nil, artworkData: nil,
+            duration: nil, rawElapsed: nil, playbackRate: 1, timestamp: nil)
+
+        #expect(TrackInteractorImpl.sameOptionalTrack(named, muted))
+        #expect(!TrackInteractorImpl.sameOptionalTrack(muted, named))
+        #expect(TrackInteractorImpl.sameOptionalTrack(muted, muted))
+        #expect(TrackInteractorImpl.sameOptionalTrack(named, named))
+    }
+
+    @Test("a menu made for one track cannot pick or reset on the next")
+    func oldMenuCannotActOnNextTrack() async throws {
+        let lyrics = PickableLyricsUseCase()
+        let playback = PullRecordingPlaybackUseCase(current: rawNowPlaying)
+        let interactor = makeInteractor(playback: playback, lyrics: lyrics)
+        let collector = Collector<TrackUpdate>()
+        let cancellable = interactor.trackChange.sink { collector.append($0) }
+        defer { cancellable.cancel() }
+        _ = try #require(await collector.waitFor(predicate: isResolved))
+        let oldMenu = try await listed(interactor)
+
+        playback.send(nextNowPlaying)
+        _ = try #require(await collector.waitFor { $0.title == "Auto Next Title" })
+        let before = collector.count
+
+        await interactor.select(option(picked), in: oldMenu)
+        await interactor.resetSelection(in: oldMenu)
+
+        #expect(lyrics.selected.isEmpty)
+        #expect(lyrics.reset.isEmpty)
+        #expect(collector.count == before)
+        // The new track's own menu is stamped for it, and does work.
+        let newMenu = try await listed(interactor)
+        #expect(newMenu.resolution != oldMenu.resolution)
+        await interactor.select(option(picked), in: newMenu)
+        #expect(lyrics.selected == [Track(title: "Next Title", artist: "Next Artist")])
     }
 
     @Test("a lookup that read a pick which has since been forgotten does not publish it")
@@ -425,9 +548,10 @@ struct TrackInteractorChoiceTests {
         defer { cancellable.cancel() }
         // The first lookup read the pick and is held before returning it.
         await lyrics.fetchStarted.waitForCount(1)
+        let choices = try await listed(interactor)
 
-        await interactor.resetSelection()
-        await lyrics.fetchRelease.append(())
+        await interactor.resetSelection(in: choices)
+        lyrics.fetchRelease.append(())
         await collector.settle { $0.filter(isResolved).count >= 2 }
 
         // Both resolved updates are the automatic lyrics: the held one was outdated, ran again.
@@ -438,20 +562,28 @@ struct TrackInteractorChoiceTests {
     @Test("two picks made close together leave the screen showing the one that is stored")
     func picksDoNotInterleave() async throws {
         let lyrics = PickableLyricsUseCase(holdSelectAt: 1)
-        let interactor = makeInteractor(playback: PullRecordingPlaybackUseCase(current: rawNowPlaying), lyrics: lyrics)
+        let queued = Collector<Void>()
+        let interactor = makeInteractor(
+            playback: PullRecordingPlaybackUseCase(current: rawNowPlaying), lyrics: lyrics,
+            resolution: TrackResolutionState(onEnqueue: { queued.append(()) }))
         let collector = Collector<TrackUpdate>()
         let cancellable = interactor.trackChange.sink { collector.append($0) }
         defer { cancellable.cancel() }
         _ = try #require(await collector.waitFor(predicate: isResolved))
+        let choices = try await listed(interactor)
         let second = LyricsResult(trackName: "Second Pick", syncedLyrics: "second")
 
-        async let first: Void = interactor.select(option(picked))
+        async let first: Void = interactor.select(option(picked), in: choices)
         await lyrics.selectStarted.waitForCount(1)
-        async let next: Void = interactor.select(option(second))
-        await lyrics.selectRelease.append(())
+        async let next: Void = interactor.select(option(second), in: choices)
+        // The second pick is in the queue behind the first, which is still held.
+        await queued.waitForCount(2)
+        let enteredWhileHeld = lyrics.selected.count
+        lyrics.selectRelease.append(())
         await first
         await next
 
+        #expect(enteredWhileHeld == 1)
         #expect(collector.last?.title == "Second Pick")
     }
 }

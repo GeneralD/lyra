@@ -39,8 +39,8 @@ private final class StubTrackInteractor: TrackInteractor, @unchecked Sendable {
     var textLayout: TextLayout { .init() }
     var artworkStyle: ArtworkStyle { .init() }
     func lyricsChoices() async -> LyricsChoices? { choices }
-    func select(_ option: LyricsOption) async { selected.append(option) }
-    func resetSelection() async { resets.append(()) }
+    func select(_ option: LyricsOption, in choices: LyricsChoices) async { selected.append(option) }
+    func resetSelection(in choices: LyricsChoices) async { resets.append(()) }
 }
 
 private func option(_ name: String) -> LyricsOption {
@@ -107,7 +107,7 @@ struct StatusItemControllerTests {
         #expect(controller.menu.items.map(\.title) == ["No track to choose lyrics for"])
         #expect(controller.menu.items.allSatisfy { !$0.isEnabled })
 
-        controller.menuWillOpen(controller.menu)
+        controller.menuNeedsUpdate(controller.menu)
         #expect(controller.menu.items.map(\.title) == ["Looking for lyrics…"])
         await settle(presenter.$menu) { $0 == .empty }
         #expect(controller.menu.items.map(\.title) == ["No lyrics found"])
@@ -122,7 +122,7 @@ struct StatusItemControllerTests {
         controller.show()
         defer { presenter.stop() }
 
-        controller.menuWillOpen(controller.menu)
+        controller.menuNeedsUpdate(controller.menu)
         await settle(presenter.$menu) { if case .choices = $0 { true } else { false } }
 
         let rows = controller.menu.items.prefix(2)
@@ -142,7 +142,7 @@ struct StatusItemControllerTests {
         presenter.start()
         controller.show()
         defer { presenter.stop() }
-        controller.menuWillOpen(controller.menu)
+        controller.menuNeedsUpdate(controller.menu)
         await settle(presenter.$menu) { if case .choices = $0 { true } else { false } }
 
         let items = controller.menu.items
@@ -160,7 +160,7 @@ struct StatusItemControllerTests {
         presenter.start()
         controller.show()
         defer { presenter.stop() }
-        controller.menuWillOpen(controller.menu)
+        controller.menuNeedsUpdate(controller.menu)
         await settle(presenter.$menu) { if case .choices = $0 { true } else { false } }
         #expect(controller.menu.items.count == 1)
         controller.menuDidClose(controller.menu)

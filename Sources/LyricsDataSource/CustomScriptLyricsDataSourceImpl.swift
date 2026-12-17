@@ -149,6 +149,12 @@ private struct ScriptOutput: Decodable {
         case label
     }
 
+    // A title to validate against, and lyrics to show — plain or synced.
+    var isUsable: Bool {
+        guard let trackName, !trackName.isEmpty else { return false }
+        return [plainLyrics, syncedLyrics].contains { $0.map { !$0.isEmpty } ?? false }
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // The three original fields keep their original strictness.
@@ -183,7 +189,10 @@ private struct ScriptPayload: Decodable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let listed = (try? c.decode([Lenient].self, forKey: .results))?.compactMap(\.value) ?? []
+        // Only usable entries displace the top-level reply: a script that still answers in
+        // the single-object form and happens to carry an unrelated `results` array keeps
+        // working, and a list with one usable entry keeps that entry.
+        let listed = (try? c.decode([Lenient].self, forKey: .results))?.compactMap(\.value).filter(\.isUsable) ?? []
         entries = listed.isEmpty ? [try ScriptOutput(from: decoder)] : listed
     }
 }

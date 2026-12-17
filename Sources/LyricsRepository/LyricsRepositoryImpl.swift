@@ -119,8 +119,8 @@ extension LyricsRepositoryImpl: LyricsRepository {
         guard let chosen = await choiceStore.read(title: track.title, artist: track.artist) else {
             return LyricsChoices(options: options)
         }
-        let identity = Self.identity(of: chosen)
-        if let index = options.firstIndex(where: { Self.identity(of: $0.result) == identity }) {
+        let identity = Self.variantIdentity(of: chosen)
+        if let index = options.firstIndex(where: { Self.variantIdentity(of: $0.result) == identity }) {
             return LyricsChoices(options: options, selectedIndex: index)
         }
         // No source returns the pick any more (a script that changed, a catalog that
@@ -162,7 +162,7 @@ extension LyricsRepositoryImpl: LyricsRepository {
 
         // Concatenated in resolution order — cache, A, B, C — which is the order
         // `fetchLyrics(candidates:)` consults them, so the head is what it would return.
-        return Self.ranked(cached + exact + searched + scripted)
+        return ranked(cached + exact + searched + scripted)
     }
 }
 
@@ -535,40 +535,86 @@ extension LyricsRepositoryImpl {
     // listed once. A result found both ways counts as verified: the verified sighting is
     // the stronger evidence, and the person should not be told "unverified" about
     // lyrics that some candidate did validate.
-    private static func ranked(_ options: [LyricsOption]) -> [LyricsOption] {
+    private func ranked(_ options: [LyricsOption]) -> [LyricsOption] {
         let verified = unique(options.filter { $0.verification == .verified })
-        let seen = Set(verified.map { identity(of: $0.result) })
+        let seen = Set(verified.map { Self.variantIdentity(of: $0.result) })
         let unverified = unique(options.filter { $0.verification == .unverified })
-            .filter { !seen.contains(identity(of: $0.result)) }
+            .filter { !seen.contains(Self.variantIdentity(of: $0.result)) }
         let (script, lrclib) = (
             unverified.filter { $0.source == .customScript },
             unverified.filter { $0.source != .customScript }
         )
-        return verified + lrclib.prefix(maxUnverifiedOptionsPerSource) + script.prefix(maxUnverifiedOptionsPerSource)
+        return verified + lrclib.prefix(Self.maxUnverifiedOptionsPerSource)
+            + script.prefix(Self.maxUnverifiedOptionsPerSource)
     }
 
-    // One entry per distinct lyrics, in first-seen order. When a later sighting still has
-    // synced timings the first one lost, the entry takes its result: the cache stores what
-    // automatic resolution accepted, timings that may drift already stripped, and the
-    // live row is the only place a person can still get them from. The source and the
-    // verification stay those of the first sighting, which is where the list ranks it.
-    private static func unique(_ options: [LyricsOption]) -> [LyricsOption] {
+    // One entry per distinct lyrics, in first-seen order.
+    //
+    // An LRCLIB row is one thing however many times it is seen, and a later sighting that
+    // still has the synced timings the first one lost takes its result: the cache stores
+    // what automatic resolution accepted, timings that may drift already stripped, and the
+    // live row is the only place a person can still get them from. The drift flag is
+    // judged again against the candidate the entry keeps, because the sighting it came
+    // from may have been found under another one.
+    //
+    // A script's results carry no id and are never stripped, so two of them that say the
+    // same words with different timings are two choices, each kept; only an exact repeat
+    // collapses. Either way a label the first sighting lacked is taken from a later one.
+    // The source and the verification stay those of the first sighting, which is where
+    // the list ranks it.
+    private func unique(_ options: [LyricsOption]) -> [LyricsOption] {
         options.reduce(into: [LyricsOption]()) { kept, option in
-            guard let index = kept.firstIndex(where: { identity(of: $0.result) == identity(of: option.result) })
-            else { return kept.append(option) }
-            let first = kept[index]
-            guard first.result.syncedLyrics == nil, option.result.syncedLyrics != nil else { return }
-            kept[index] = LyricsOption(
-                result: option.result, source: first.source, verification: first.verification,
-                timingMayDrift: option.timingMayDrift, label: first.label ?? option.label,
-                candidate: first.candidate)
+            if let index = kept.firstIndex(where: {
+                Self.variantIdentity(of: $0.result) == Self.variantIdentity(of: option.result)
+            }) {
+                kept[index] = enriched(labeled(kept[index], from: option), by: option)
+            } else if let index = kept.firstIndex(where: {
+                Self.identity(of: $0.result) == Self.identity(of: option.result)
+            }), isStripped(kept[index], comparedTo: option) {
+                kept[index] = enriched(labeled(kept[index], from: option), by: option)
+            } else {
+                kept.append(option)
+            }
         }
+    }
+
+    // A cache copy has lost the synced timings that a later sighting of the same lyrics
+    // still carries.
+    private func isStripped(_ option: LyricsOption, comparedTo other: LyricsOption) -> Bool {
+        option.source == .cache && option.result.syncedLyrics == nil && other.result.syncedLyrics != nil
+    }
+
+    private func enriched(_ option: LyricsOption, by other: LyricsOption) -> LyricsOption {
+        guard isStripped(option, comparedTo: other) else { return option }
+        return LyricsOption(
+            result: other.result, source: option.source, verification: option.verification,
+            timingMayDrift: !syncedIsTrustworthy(candidate: option.candidate, result: other.result),
+            label: option.label, candidate: option.candidate)
+    }
+
+    private func labeled(_ option: LyricsOption, from other: LyricsOption) -> LyricsOption {
+        guard option.label == nil, let label = other.label else { return option }
+        return LyricsOption(
+            result: option.result, source: option.source, verification: option.verification,
+            timingMayDrift: option.timingMayDrift, label: label, candidate: option.candidate)
+    }
+
+    // An LRCLIB row, told by its positive id.
+    private static func isListed(_ result: LyricsResult) -> Bool {
+        result.id.map { $0 > 0 } ?? false
     }
 
     // LRCLIB rows are identified by id; a script's results carry none, so they are told
     // apart by what they say. The cache keeps a script result under a synthetic negative
     // id (`GRDBLyricsDataStore`), so a negative id is not an identity either: the live
     // result and its cached copy would otherwise count as two.
+    // What makes two options the same choice. An LRCLIB row is one choice whatever
+    // timings a sighting still carries; a script's results are told apart by their
+    // timings too.
+    private static func variantIdentity(of result: LyricsResult) -> String {
+        isListed(result) ? identity(of: result) : identity(of: result) + "\u{0}" + (result.syncedLyrics ?? "")
+    }
+
     private static func identity(of result: LyricsResult) -> String {
         result.id.flatMap { $0 > 0 ? "id:\($0)" : nil }
             ?? "text:\(result.trackName ?? "")\u{0}\(result.artistName ?? "")\u{0}\(result.plainLyrics ?? result.syncedLyrics ?? "")"

@@ -325,6 +325,32 @@ struct LyricsOptionsTests {
         #expect(options.first?.timingMayDrift == true)
     }
 
+    @Test("script results that differ only in their timings are two choices; an exact repeat is one")
+    func scriptTimingVariants() async {
+        let candidates = [Track(title: "Song", artist: Self.artist)]
+        let plain = Fakes.row(nil, "Song", plain: "words")
+        let timed = Fakes.row(nil, "Song", plain: "words", synced: "[00:01.00] words")
+        let repo = repository(
+            script: .init(byTitle: [
+                "Song": [
+                    .init(result: plain, label: "Plain"),
+                    .init(result: timed, label: "Timed"),
+                    .init(result: timed, label: "Timed again"),
+                ]
+            ]))
+        let options = await repo.lyricsOptions(candidates: candidates)
+        #expect(options.map(\.label) == ["Plain", "Timed"])
+        #expect(options.map(\.result.syncedLyrics) == [nil, "[00:01.00] words"])
+    }
+
+    @Test("a label the first sighting lacks is taken from a later one")
+    func labelMerged() async {
+        let candidates = [Track(title: "Song", artist: Self.artist)]
+        let result = Fakes.row(nil, "Song", plain: "words")
+        let repo = repository(script: .init(byTitle: ["Song": [.init(result: result), .init(result: result, label: "Named")]]))
+        #expect(await repo.lyricsOptions(candidates: candidates).map(\.label) == ["Named"])
+    }
+
     // MARK: - Flags and caps
 
     @Test("a result with no synced timings is never flagged as having drifting ones")

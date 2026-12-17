@@ -13,7 +13,7 @@ public final class TrackInteractorImpl: @unchecked Sendable {
     private let metadataService: any MetadataUseCase
     private let configService: any ConfigUseCase
     @Dependency(\.continuousClock) private var clock
-    private let resolution = TrackResolutionState()
+    private let resolution: TrackResolutionState
     /// Every resolved-lyrics update, whether the pipeline fetched it or a person picked it.
     /// They all pass through `TrackResolutionState`, which sends them only while the track
     /// they were computed for is still the one on screen, so they cannot overtake a newer
@@ -160,10 +160,14 @@ public final class TrackInteractorImpl: @unchecked Sendable {
     static func sameOptionalTrack(_ lhs: NowPlaying?, _ rhs: NowPlaying?) -> Bool {
         switch (lhs, rhs) {
         case (.none, .none): return true
-        case (.some(let l), .some(let r)): return sameTrack(l, r)
+        // A report that names the artist after one that had none is a track that has just
+        // become resolvable; the reverse (a mute report) is the same track.
+        case (.some(let l), .some(let r)): return sameTrack(l, r) && !(lacksArtist(l) && !lacksArtist(r))
         default: return false
         }
     }
+
+    private static func lacksArtist(_ info: NowPlaying) -> Bool { info.artist?.isEmpty ?? true }
 
     /// Emits a single `nil` after `clearGrace`, unless a new element supersedes
     /// it first (the enclosing `switchToLatest` cancels this task). Runs on the
@@ -188,7 +192,12 @@ public final class TrackInteractorImpl: @unchecked Sendable {
         }
         .eraseToAnyPublisher()
 
-    public init() {
+    public convenience init() {
+        self.init(resolution: TrackResolutionState())
+    }
+
+    init(resolution: TrackResolutionState) {
+        self.resolution = resolution
         @Dependency(\.playbackUseCase) var playback
         @Dependency(\.lyricsUseCase) var lyrics
         @Dependency(\.metadataUseCase) var metadata
@@ -309,16 +318,32 @@ extension TrackInteractorImpl {
 extension TrackInteractorImpl {
     public func lyricsChoices() async -> LyricsChoices? {
         guard let context = resolution.context else { return nil }
-        let choices = await lyricsService.lyricsChoices(for: context.track, candidates: context.candidates)
+        let listed = await lyricsService.lyricsChoices(for: context.track, candidates: context.candidates)
         // The track may have changed while every source was being probed; the choices
         // are for the one that was on screen when they were asked for.
-        return resolution.isCurrent(epoch: context.epoch) ? choices : nil
+        return resolution.isCurrent(epoch: context.epoch) ? renderable(listed, resolution: context.epoch) : nil
     }
 
-    public func select(_ option: LyricsOption) async {
+    // What cannot be shown is not offered: a script's `synced_lyrics` that is not LRC and
+    // comes with no plain text decodes fine, then parses to nothing, and picking it would
+    // store a result that leaves the screen empty on every later play. An unverified
+    // option is still offered; doubt about the match is not a parse failure.
+    private func renderable(_ choices: LyricsChoices, resolution: Int) -> LyricsChoices {
+        let lyrics = lyricsService
+        let kept = choices.options.enumerated().filter { lyrics.parseLyricsContent(from: $0.element.result) != nil }
+        return LyricsChoices(
+            options: kept.map(\.element),
+            selectedIndex: choices.selectedIndex.flatMap { chosen in kept.firstIndex { $0.offset == chosen } },
+            resolution: resolution)
+    }
+
+    public func select(_ option: LyricsOption, in choices: LyricsChoices) async {
         let (resolution, lyrics, updates) = (self.resolution, lyricsService, lyricsUpdates)
         await resolution.serialized {
-            guard let context = resolution.context else { return }
+            // The menu that offered this option was made for one track; the track on screen
+            // by the time this runs may be another, and the pick belongs to the first.
+            guard let context = resolution.context, context.epoch == choices.resolution else { return }
+            guard lyrics.parseLyricsContent(from: option.result) != nil else { return }
             guard await lyrics.select(option, for: context.track) else { return }
             let update = Self.update(
                 for: option.result, title: context.track.title, artist: context.track.artist, lyrics: lyrics)
@@ -326,10 +351,10 @@ extension TrackInteractorImpl {
         }
     }
 
-    public func resetSelection() async {
+    public func resetSelection(in choices: LyricsChoices) async {
         let (resolution, lyrics, updates) = (self.resolution, lyricsService, lyricsUpdates)
         await resolution.serialized {
-            guard let context = resolution.context else { return }
+            guard let context = resolution.context, context.epoch == choices.resolution else { return }
             guard await lyrics.resetSelection(for: context.track) else { return }
             // Moves the version first: a fetch already running for this track resolved
             // against the pick that is gone, and must run again instead of publishing it.

@@ -38,6 +38,14 @@ final class TrackResolutionState: Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+    // Told each time an operation has joined the queue, before it waits for the ones
+    // ahead. Nothing in production listens; a test that must know an operation is queued
+    // (and not merely about to be) waits on it instead of guessing how long that takes.
+    private let onEnqueue: (@Sendable () -> Void)?
+
+    init(onEnqueue: (@Sendable () -> Void)? = nil) {
+        self.onEnqueue = onEnqueue
+    }
 
     // A new track starts resolving: the previous context is gone, and its epoch with it.
     func begin() -> Int {
@@ -114,6 +122,7 @@ final class TrackResolutionState: Sendable {
             state.tail = next
             return next
         }
+        onEnqueue?()
         await task.value
     }
 }

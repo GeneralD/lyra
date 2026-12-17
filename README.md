@@ -208,7 +208,7 @@ Opt-in. Pauses rendering (the display link, wallpaper playback, and the ripple/s
 
 ### `[menubar]`
 
-A menu bar item for choosing the lyrics of the track that is playing. Open it to see every candidate lyra found (cached, LRCLIB exact and search matches, and each result of your `[lyrics] fallback_command` script) and pick one; the pick is remembered for that song across restarts. **Reset to automatic** forgets it. Candidates that did not pass lyra's title/artist check are listed too, marked `unverified`, and `timing may drift` means the synced timings run off the song's length.
+A menu bar item for choosing the lyrics of the track that is playing. Open it to see the lyrics choices lyra found (cached, LRCLIB exact and search matches, and results of your `[lyrics] fallback_command` script; duplicates are collapsed, and unverified results are capped at five each for LRCLIB and the script) and pick one; the pick is remembered for that song across restarts. **Reset to automatic** forgets it. Unverified candidates are marked `unverified`, and `timing may drift` means the synced timings run off the song's length.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -392,7 +392,7 @@ well: a `synced_lyrics` string, when present, is now used (previously it was
 ignored, so a script that already sent one will start showing timed lyrics),
 and `label` is read. Both are ignored when they have another type. An entry in
 `results` that is incomplete or has wrongly typed fields is dropped without
-discarding its neighbours, and lyra reads at most the first 20 entries. Automatic resolution
+discarding its neighbours (if none is usable, the top-level fields are read as before), and lyra reads at most the first 20 entries. Automatic resolution
 uses the first entry that passes the match validator; the rest are what a
 person choosing between lyrics is offered. The script still runs once per
 candidate, however many results it returns.

@@ -88,7 +88,10 @@ public final class StatusItemController: NSObject {
 }
 
 extension StatusItemController: NSMenuDelegate {
-    public func menuWillOpen(_ menu: NSMenu) {
+    // AppKit lets a delegate change the menu here, before it is shown. The presenter
+    // replaces the rows with the loading line the moment it is told, so this is where
+    // that rebuild belongs; `menuWillOpen` is not a place to restructure a menu.
+    public func menuNeedsUpdate(_ menu: NSMenu) {
         presenter.menuWillOpen()
     }
 
