@@ -446,15 +446,21 @@ A ready-made dispatcher of this kind, with sources for several lyrics sites,
 lives outside lyra in
 [lyra-lyrics-scripts](https://github.com/GeneralD/lyra-lyrics-scripts); its
 single-source scripts double as working examples. It returns every source's
-answer in a `results` list, so the menu bar item can offer each one. It is a starting point to copy and edit, not part of lyra, and
-it needs lyra 2.36.0 or later.
+answer in a `results` list, so the menu bar item can offer each one. It is
+a starting point to copy and edit, not part of lyra, and it needs lyra
+2.36.0 or later plus a working `python3` at the path used in
+`fallback_command`.
 
 ```sh
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/GeneralD/lyra-lyrics-scripts/HEAD/install.sh)"
 ```
 
-The installer copies the scripts into your lyra config directory (never over a
-file you already have) and prints the `[lyrics]` settings to add.
+The installer copies the scripts into `$XDG_CONFIG_HOME/lyra/scripts` when
+that variable is set, otherwise into `~/.config/lyra/scripts` (never over a
+file you already have), and prints the `[lyrics]` settings to add. If lyra
+loads your config from the legacy `~/.lyra` directory, run the installer
+with `LYRA_CONFIG_DIR="$HOME/.lyra"` in its environment so the scripts land
+where `$LYRA_CONFIG_DIR` expands.
 
 ### `[developer]` — diagnostic toggles (optional)
 
