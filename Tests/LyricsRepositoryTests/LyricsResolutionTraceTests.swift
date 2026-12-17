@@ -288,6 +288,28 @@ struct LyricsResolutionTraceTests {
         let lines = spy.records.joined(separator: "\n").split(separator: "\n")
         #expect(lines.filter { $0.contains("tierC") && $0.contains("REJECT") }.count == 2)
     }
+
+    @Test("a script whose first result is rejected and second accepted records the reject, then the accept")
+    func tierCRejectedBeforeAcceptedTrace() async {
+        let spy = SpyResolutionLog(enabled: true)
+        let rejected = LyricsResult(
+            id: 5, trackName: "Song", artistName: "Artist", duration: 125, syncedLyrics: "[00:01.00] one")
+        let accepted = LyricsResult(
+            id: 6, trackName: "Song", artistName: "Artist", duration: 180, syncedLyrics: "[00:01.00] two")
+        let result = await withDependencies {
+            $0.lyricsCache = EmptyCache()
+            $0.lyricsDataSource = GetStub(result: nil)
+            $0.customScriptLyricsDataSource = ListStub(results: [rejected, accepted])
+            $0.lyricsResolutionLog = spy
+        } operation: {
+            await LyricsRepositoryImpl().fetchLyrics(candidates: [Track(title: "Song", artist: "Artist", duration: 180)])
+        }
+        #expect(result?.id == 6)
+        let lines = spy.records.joined(separator: "\n").split(separator: "\n")
+        let rejectIndex = lines.firstIndex { $0.contains("tierC") && $0.contains("REJECT") }
+        let acceptIndex = lines.firstIndex { $0.contains("tierC") && $0.contains("ACCEPT") }
+        #expect(rejectIndex != nil && acceptIndex != nil && rejectIndex! < acceptIndex!)
+    }
 }
 
 private struct ListStub: LyricsDataSource {
