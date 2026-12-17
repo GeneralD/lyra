@@ -4,6 +4,7 @@ import Foundation
 
 public struct LyricsRepositoryImpl {
     @Dependency(\.lyricsCache) private var cache
+    @Dependency(\.lyricsChoiceStore) private var choiceStore
     @Dependency(\.lyricsDataSource) private var dataSource
     @Dependency(\.customScriptLyricsDataSource) private var customScriptDataSource
     @Dependency(\.lyricsResolutionLog) private var resolutionLog
@@ -101,6 +102,67 @@ extension LyricsRepositoryImpl: LyricsRepository {
 
         if tracing { flush(trace, outcome: "none") }
         return nil
+    }
+
+    public func fetchLyrics(for track: Track, candidates: [Track]) async -> LyricsResult? {
+        // The pick goes first and is returned as stored: no validation, no demotion of its
+        // timings, no network. The person chose it knowing what it was, and the lookup
+        // must not depend on a source being reachable or still returning it.
+        if let chosen = await choiceStore.read(title: track.title, artist: track.artist) {
+            return chosen
+        }
+        return await fetchLyrics(candidates: candidates)
+    }
+
+    public func lyricsChoices(for track: Track, candidates: [Track]) async -> LyricsChoices {
+        let options = await lyricsOptions(candidates: candidates)
+        guard let chosen = await choiceStore.read(title: track.title, artist: track.artist) else {
+            return LyricsChoices(options: options)
+        }
+        let identity = Self.variantIdentity(of: chosen)
+        if let index = options.firstIndex(where: { Self.variantIdentity(of: $0.result) == identity }) {
+            return LyricsChoices(options: options, selectedIndex: index)
+        }
+        // No source returns the pick any more (a script that changed, a catalog that
+        // dropped it). It is still what is on screen, so it is listed — first, where the
+        // automatic pick would have been.
+        let kept = LyricsOption(
+            result: chosen, source: .cache, verification: .verified,
+            candidate: candidates.first ?? track)
+        return LyricsChoices(options: [kept] + options, selectedIndex: 0)
+    }
+
+    public func select(_ option: LyricsOption, for track: Track) async -> Bool {
+        (try? await choiceStore.write(title: track.title, artist: track.artist, result: option.result)) != nil
+    }
+
+    public func resetSelection(for track: Track) async -> Bool {
+        (try? await choiceStore.delete(title: track.title, artist: track.artist)) != nil
+    }
+
+    public func lyricsOptions(candidates: [Track]) async -> [LyricsOption] {
+        guard !candidates.isEmpty else { return [] }
+
+        // Same screening as `fetchLyrics(candidates:)`, for the same reasons: one
+        // normalized title is the search key, the validation subject and the identity at
+        // once, and a candidate no catalog could hold stays out of the LRCLIB tiers while
+        // still reaching the user's script.
+        let screened = screen(candidates)
+        let readable = screened.map(\.track)
+        let searchable = screened.filter { $0.notASongReason == nil }.map(\.track)
+
+        // Tiers run one after another, not side by side: each is already concurrent
+        // within a wave, and running all three at once would lift the documented ceiling
+        // of four requests in flight. A person asked for this, so the extra round-trips
+        // are acceptable; the ceiling is not negotiable.
+        let cached = await cachedOptions(over: readable)
+        let exact = await collect(over: searchable.filter { !$0.artist.isEmpty }) { await exactOptions($0) }
+        let searched = await collect(over: searchable) { await searchOptions($0) }
+        let scripted = await collect(over: readable.filter { !$0.artist.isEmpty }) { await scriptOptions($0) }
+
+        // Concatenated in resolution order — cache, A, B, C — which is the order
+        // `fetchLyrics(candidates:)` consults them, so the head is what it would return.
+        return ranked(cached + exact + searched + scripted)
     }
 }
 
@@ -301,16 +363,29 @@ extension LyricsRepositoryImpl {
 extension LyricsRepositoryImpl {
     private func tierCCustomScript(candidates: [Track], tracing: Bool) async -> TierAttempt {
         await attempt(over: candidates.filter { !$0.artist.isEmpty }) { c in
-            guard let result = await customScriptDataSource.get(title: c.title, artist: c.artist, duration: c.duration) else {
+            // A script may rank several results; the first one that validates is the
+            // automatic pick. A one-result script behaves exactly as it always did.
+            let entries = await customScriptDataSource.getAll(title: c.title, artist: c.artist, duration: c.duration)
+            guard !entries.isEmpty else {
                 return .miss(tracing ? ["tierC \(describe(c)) script -> miss"] : [])
             }
-            guard validator.isValid(candidate: c, result: result) else {
+            let judged = entries.map { (result: $0.result, valid: validator.isValid(candidate: c, result: $0.result)) }
+            guard let acceptedIndex = judged.firstIndex(where: \.valid) else {
                 return .miss(
-                    tracing ? ["tierC \(describe(c)) script -> \(describe(result)) REJECT [\(rejectReason(c, result))]"] : [])
+                    tracing
+                        ? judged.map {
+                            "tierC \(describe(c)) script -> \(describe($0.result)) REJECT [\(rejectReason(c, $0.result))]"
+                        } : [])
             }
+            let rejectedBefore =
+                tracing
+                ? judged[..<acceptedIndex].map {
+                    "tierC \(describe(c)) script -> \(describe($0.result)) REJECT [\(rejectReason(c, $0.result))]"
+                } : []
+            let winner = judged[acceptedIndex].result
             return .hit(
-                accepted(result, candidate: c),
-                tracing ? ["tierC \(describe(c)) script -> \(describe(result)) ACCEPT"] : []
+                accepted(winner, candidate: c),
+                tracing ? rejectedBefore + ["tierC \(describe(c)) script -> \(describe(winner)) ACCEPT"] : []
             )
         }
     }
@@ -350,6 +425,209 @@ extension LyricsRepositoryImpl {
             guard c.track.title != c.original.title else { return nil }
             return "screen \(describe(c.original)) -> title '\(c.track.title)'"
         }
+    }
+}
+
+// MARK: - Lyrics options (manual choice)
+
+extension LyricsRepositoryImpl {
+    // How many results the validator turned down are still offered. They are where a
+    // right song hides behind a channel name or a cover credit, but an LRCLIB search can
+    // return twenty rows per index, and a menu of those is noise.
+    //
+    // The cap is per family of source — LRCLIB's three lookups share one, the user's
+    // script has its own — so a long LRCLIB tail cannot push out the results (and
+    // labels) a script chose to offer, which the script's own 20-entry cap already bounds.
+    private static let maxUnverifiedOptionsPerSource = 5
+    // The same cap, per candidate and per search index, applied before the family one so
+    // a single candidate's long tail cannot crowd every other candidate out.
+    private static let maxUnverifiedPerSearch = 3
+
+    private func makeOption(
+        _ result: LyricsResult, source: LyricsOption.Source, candidate: Track, label: String? = nil
+    ) -> LyricsOption {
+        LyricsOption(
+            result: displayAdjusted(result, candidate: candidate),
+            source: source,
+            verification: validator.isValid(candidate: candidate, result: result) ? .verified : .unverified,
+            timingMayDrift: result.syncedLyrics != nil && !syncedIsTrustworthy(candidate: candidate, result: result),
+            label: label,
+            candidate: candidate
+        )
+    }
+
+    // Only entries that still validate: a row that no longer does is the poisoned kind
+    // the cache read in `fetchLyrics` skips, and offering it would resurrect it.
+    private func cachedOptions(over candidates: [Track]) async -> [LyricsOption] {
+        await candidates.asyncCompactMap { candidate in
+            guard let cached = await cache.read(title: candidate.title, artist: candidate.artist),
+                validator.isValid(candidate: candidate, result: cached)
+            else { return nil }
+            return makeOption(cached, source: .cache, candidate: candidate)
+        }
+    }
+
+    private func exactOptions(_ c: Track) async -> [LyricsOption] {
+        guard let result = await dataSource.get(title: c.title, artist: c.artist, duration: c.duration) else {
+            return []
+        }
+        return [makeOption(result, source: .lrclibExact, candidate: c)]
+    }
+
+    // Asks both LRCLIB indexes — `fetchLyrics` may skip the second when the first already
+    // settles the matter, but a person choosing wants everything either one holds.
+    private func searchOptions(_ c: Track) async -> [LyricsOption] {
+        let structured = await search(c, using: .structured).responses ?? []
+        let free = await search(c, using: .freeText).responses ?? []
+
+        func lyricBearing(_ rows: [LyricsResult]) -> [LyricsResult] {
+            rows.filter { $0.syncedLyrics != nil || $0.plainLyrics != nil }
+        }
+        func valid(_ rows: [LyricsResult]) -> [LyricsResult] {
+            lyricBearing(rows).filter { validator.isValid(candidate: c, result: $0) }
+        }
+        func rejected(_ rows: [LyricsResult]) -> [LyricsResult] {
+            Array(lyricBearing(rows).filter { !validator.isValid(candidate: c, result: $0) }.prefix(Self.maxUnverifiedPerSearch))
+        }
+
+        // The result `fetchLyrics` would settle on goes first, by the same rule: an
+        // artist-agreeing structured answer stands; otherwise the free-text index gets
+        // to arbitrate (#343, #344).
+        let structuredMatch = preferred(among: valid(structured), candidate: c)
+        let freeMatch = preferred(among: valid(free), candidate: c)
+        let best: LyricsResult? =
+            structuredMatch.flatMap { validator.artistAgrees(candidate: c, result: $0) ? $0 : nil }
+            ?? arbitrated(structuredMatch, freeMatch, candidate: c)
+
+        let verified = [best].compactMap { $0 } + valid(structured) + valid(free)
+        return (verified + rejected(structured) + rejected(free)).map {
+            makeOption($0, source: .lrclibSearch, candidate: c)
+        }
+    }
+
+    private func scriptOptions(_ c: Track) async -> [LyricsOption] {
+        await customScriptDataSource.getAll(title: c.title, artist: c.artist, duration: c.duration).map {
+            makeOption($0.result, source: .customScript, candidate: c, label: $0.label)
+        }
+    }
+
+    // Probe every candidate — concurrent within a wave, sequential across waves, the same
+    // shape and ceiling as `attempt(over:probe:)` — but keep everything instead of
+    // stopping at the first hit. Results come back in candidate order whichever request
+    // answered first.
+    private func collect(
+        over candidates: [Track],
+        probe: @escaping @Sendable (Track) async -> [LyricsOption]
+    ) async -> [LyricsOption] {
+        guard !candidates.isEmpty else { return [] }
+        let wave = Array(candidates.prefix(Self.waveSize))
+        let settled = await withTaskGroup(of: (offset: Int, options: [LyricsOption]).self) { group in
+            for (offset, candidate) in wave.enumerated() {
+                group.addTask { (offset, await probe(candidate)) }
+            }
+            return await group.reduce(into: [Int: [LyricsOption]]()) { $0[$1.offset] = $1.options }
+        }
+        let here = wave.indices.flatMap { settled[$0] ?? [] }
+        return here + (await collect(over: Array(candidates.dropFirst(Self.waveSize)), probe: probe))
+    }
+
+    // Verified before unverified, each keeping its first-seen order, and the same lyrics
+    // listed once. A result found both ways counts as verified: the verified sighting is
+    // the stronger evidence, and the person should not be told "unverified" about
+    // lyrics that some candidate did validate.
+    private func ranked(_ options: [LyricsOption]) -> [LyricsOption] {
+        let verified = unique(options.filter { $0.verification == .verified })
+        let seen = Set(verified.map { Self.variantIdentity(of: $0.result) })
+        let unverified = unique(options.filter { $0.verification == .unverified })
+            .filter { !seen.contains(Self.variantIdentity(of: $0.result)) }
+        let (script, lrclib) = (
+            unverified.filter { $0.source == .customScript },
+            unverified.filter { $0.source != .customScript }
+        )
+        return verified + lrclib.prefix(Self.maxUnverifiedOptionsPerSource)
+            + script.prefix(Self.maxUnverifiedOptionsPerSource)
+    }
+
+    // One entry per distinct lyrics, in first-seen order.
+    //
+    // An LRCLIB row is one thing however many times it is seen, and a later sighting that
+    // still has the synced timings the first one lost takes its result: the cache stores
+    // what automatic resolution accepted, timings that may drift already stripped, and the
+    // live row is the only place a person can still get them from. The drift flag is
+    // judged again against the candidate the entry keeps, because the sighting it came
+    // from may have been found under another one.
+    //
+    // A script's results carry no id and are never stripped, so two of them that say the
+    // same words with different timings are two choices, each kept; only an exact repeat
+    // collapses. Either way a label the first sighting lacked is taken from a later one.
+    // The source and the verification stay those of the first sighting, which is where
+    // the list ranks it.
+    private func unique(_ options: [LyricsOption]) -> [LyricsOption] {
+        options.reduce(into: [LyricsOption]()) { kept, option in
+            if let index = kept.firstIndex(where: {
+                Self.variantIdentity(of: $0.result) == Self.variantIdentity(of: option.result)
+            }) {
+                kept[index] = enriched(labeled(kept[index], from: option), by: option)
+            } else if let index = kept.firstIndex(where: {
+                Self.identity(of: $0.result) == Self.identity(of: option.result)
+            }), isStripped(kept[index], comparedTo: option) {
+                kept[index] = enriched(labeled(kept[index], from: option), by: option)
+            } else {
+                kept.append(option)
+            }
+        }
+    }
+
+    // A cache copy has lost the synced timings that a later sighting of the same lyrics
+    // still carries.
+    private func isStripped(_ option: LyricsOption, comparedTo other: LyricsOption) -> Bool {
+        option.source == .cache && option.result.syncedLyrics == nil && other.result.syncedLyrics != nil
+    }
+
+    private func enriched(_ option: LyricsOption, by other: LyricsOption) -> LyricsOption {
+        guard isStripped(option, comparedTo: other) else { return option }
+        return LyricsOption(
+            result: other.result, source: option.source, verification: option.verification,
+            timingMayDrift: !syncedIsTrustworthy(candidate: option.candidate, result: other.result),
+            label: option.label, candidate: option.candidate)
+    }
+
+    private func labeled(_ option: LyricsOption, from other: LyricsOption) -> LyricsOption {
+        guard option.label == nil, let label = other.label else { return option }
+        return LyricsOption(
+            result: option.result, source: option.source, verification: option.verification,
+            timingMayDrift: option.timingMayDrift, label: label, candidate: option.candidate)
+    }
+
+    // An LRCLIB row, told by its positive id.
+    private static func isListed(_ result: LyricsResult) -> Bool {
+        result.id.map { $0 > 0 } ?? false
+    }
+
+    // LRCLIB rows are identified by id; a script's results carry none, so they are told
+    // apart by what they say. The cache keeps a script result under a synthetic negative
+    // id (`GRDBLyricsDataStore`), so a negative id is not an identity either: the live
+    // result and its cached copy would otherwise count as two.
+    // What makes two options the same choice. An LRCLIB row is one choice whatever
+    // timings a sighting still carries; a script's results are told apart by their
+    // timings too.
+    private static func variantIdentity(of result: LyricsResult) -> String {
+        isListed(result) ? identity(of: result) : identity(of: result) + "\u{0}" + (result.syncedLyrics ?? "")
+    }
+
+    private static func identity(of result: LyricsResult) -> String {
+        result.id.flatMap { $0 > 0 ? "id:\($0)" : nil }
+            ?? "text:\(result.trackName ?? "")\u{0}\(result.artistName ?? "")\u{0}\(result.plainLyrics ?? result.syncedLyrics ?? "")"
+    }
+}
+
+extension Sequence where Element: Sendable {
+    fileprivate func asyncCompactMap<T>(_ transform: (Element) async -> T?) async -> [T] {
+        var out: [T] = []
+        for element in self {
+            if let value = await transform(element) { out.append(value) }
+        }
+        return out
     }
 }
 

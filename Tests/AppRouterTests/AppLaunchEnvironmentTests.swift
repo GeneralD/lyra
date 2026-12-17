@@ -7,6 +7,7 @@ import SwiftUI
 import TestSupport
 import Testing
 import Views
+import os
 
 @testable import AppRouter
 @testable import Presenters
@@ -458,6 +459,35 @@ struct AppRouterTests {
         // this exercises the thin forwarding added for hot reload (#41 PR4).
         window.attachPlayerLayer(for: AVPlayer())
         window.detachPlayerLayer()
+    }
+
+    @Test("start builds the menu bar item and shows it once; stop closes it before its presenter stops (#423)")
+    func menuBarWiring() {
+        let host = SpyMenuBarHost()
+        let presenters = OSAllocatedUnfairLock<[MenuBarPresenter]>(initialState: [])
+        let router = AppRouter(
+            launchEnvironment: .init(environment: [.uiTestMode: "true"]),
+            windowFactory: { _, _, _, _, _, _, _ in SpyWindow() },
+            frameSchedulerFactory: { _ in SpyFrameScheduler() },
+            menuBarFactory: { presenter in
+                presenters.withLock { $0.append(presenter) }
+                return host
+            }
+        )
+
+        router.start()
+        router.start()
+        #expect(presenters.withLock { $0.count } == 1)
+        #expect(host.shows == 1)
+        #expect(host.closes == 0)
+
+        router.stop()
+        #expect(host.closes == 1)
+    }
+
+    @Test("the default menu bar factory builds the status item controller")
+    func defaultMenuBarFactory() {
+        #expect(AppRouter.defaultMenuBarFactory(presenter: MenuBarPresenter()) is StatusItemController)
     }
 
     @Test("start applies bootstrap fixture graph and stop tears it down")
@@ -1058,6 +1088,14 @@ struct AppRouterTests {
         #expect(await tickUntil(tick: { driver.fire() }, until: { spectrumPresenter?.isAnimating == true }))
 
         withExtendedLifetime(rateCancellable) {}
+    }
+
+    @MainActor
+    final class SpyMenuBarHost: MenuBarHosting {
+        private(set) var shows = 0
+        private(set) var closes = 0
+        func show() { shows += 1 }
+        func close() { closes += 1 }
     }
 
     final class SpyWindow: OverlayWindow {

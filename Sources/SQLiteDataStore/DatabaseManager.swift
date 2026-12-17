@@ -110,6 +110,27 @@ public final class DatabaseManager: Sendable {
                 columns: ["query_title", "query_artist"])
         }
 
+        migrator.registerMigration("v6_lyricsChoice") { db in
+            // A person's pick for a track, stored whole and keyed by the title and artist
+            // the media source reported. No foreign key to lrclib_tracks: that table is a
+            // cache whose rows are replaced when the same id is fetched again, and the
+            // replacement would cascade into the pick.
+            try db.create(table: "lyrics_choice", ifNotExists: true) { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("raw_title", .text).notNull()
+                t.column("raw_artist", .text).notNull()
+                t.column("lrclib_id", .integer)
+                t.column("track_name", .text)
+                t.column("artist_name", .text)
+                t.column("album_name", .text)
+                t.column("duration", .double)
+                t.column("instrumental", .boolean)
+                t.column("plain_lyrics", .text)
+                t.column("synced_lyrics", .text)
+                t.uniqueKey(["raw_title", "raw_artist"])
+            }
+        }
+
         return migrator
     }
 }

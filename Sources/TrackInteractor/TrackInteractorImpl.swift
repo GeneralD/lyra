@@ -1,4 +1,4 @@
-import Combine
+@preconcurrency import Combine
 import Dependencies
 import Domain
 import Foundation
@@ -13,6 +13,12 @@ public final class TrackInteractorImpl: @unchecked Sendable {
     private let metadataService: any MetadataUseCase
     private let configService: any ConfigUseCase
     @Dependency(\.continuousClock) private var clock
+    private let resolution: TrackResolutionState
+    /// Every resolved-lyrics update, whether the pipeline fetched it or a person picked it.
+    /// They all pass through `TrackResolutionState`, which sends them only while the track
+    /// they were computed for is still the one on screen, so they cannot overtake a newer
+    /// track or each other.
+    private let lyricsUpdates = PassthroughSubject<TrackUpdate, Never>()
 
     private lazy var shared = nowPlayingPublisher.share()
 
@@ -96,17 +102,27 @@ public final class TrackInteractorImpl: @unchecked Sendable {
     /// `clearGrace` — presenters treat it as "clear title, artist and
     /// lyrics" (#360).
     public lazy var trackChange: AnyPublisher<TrackUpdate, Never> =
+        // A merge finishes only when both sides have, and the subject of lyrics never ends
+        // on its own: it ends with the resolution pipeline, so `trackChange` still finishes
+        // when the playback source does.
+        resolvedTracks
+        .handleEvents(receiveCompletion: { [lyricsUpdates] _ in lyricsUpdates.send(completion: .finished) })
+        .merge(with: lyricsUpdates)
+        .share()
+        .eraseToAnyPublisher()
+
+    private lazy var resolvedTracks: AnyPublisher<TrackUpdate, Never> =
         activeNowPlaying
         .removeDuplicates(by: Self.sameOptionalTrack)
         .map { [weak self] info -> AnyPublisher<TrackUpdate, Never> in
             guard let self else { return Empty().eraseToAnyPublisher() }
             guard let info else {
+                _ = resolution.begin()
                 return Just(TrackUpdate(lyricsState: .idle)).eraseToAnyPublisher()
             }
             return resolveTrack(from: info)
         }
         .switchToLatest()
-        .share()
         .eraseToAnyPublisher()
 
     /// Keeps the last known artwork while the track is unchanged: system
@@ -144,10 +160,14 @@ public final class TrackInteractorImpl: @unchecked Sendable {
     static func sameOptionalTrack(_ lhs: NowPlaying?, _ rhs: NowPlaying?) -> Bool {
         switch (lhs, rhs) {
         case (.none, .none): return true
-        case (.some(let l), .some(let r)): return sameTrack(l, r)
+        // A report that names the artist after one that had none is a track that has just
+        // become resolvable; the reverse (a mute report) is the same track.
+        case (.some(let l), .some(let r)): return sameTrack(l, r) && !(lacksArtist(l) && !lacksArtist(r))
         default: return false
         }
     }
+
+    private static func lacksArtist(_ info: NowPlaying) -> Bool { info.artist?.isEmpty ?? true }
 
     /// Emits a single `nil` after `clearGrace`, unless a new element supersedes
     /// it first (the enclosing `switchToLatest` cancels this task). Runs on the
@@ -172,7 +192,12 @@ public final class TrackInteractorImpl: @unchecked Sendable {
         }
         .eraseToAnyPublisher()
 
-    public init() {
+    public convenience init() {
+        self.init(resolution: TrackResolutionState())
+    }
+
+    init(resolution: TrackResolutionState) {
+        self.resolution = resolution
         @Dependency(\.playbackUseCase) var playback
         @Dependency(\.lyricsUseCase) var lyrics
         @Dependency(\.metadataUseCase) var metadata
@@ -196,6 +221,10 @@ extension TrackInteractorImpl: TrackInteractor {
     public var artworkStyle: ArtworkStyle {
         configService.appStyle.artwork
     }
+
+    public var menuBarStyle: MenuBarStyle {
+        configService.appStyle.menuBar
+    }
 }
 
 extension TrackInteractorImpl {
@@ -217,6 +246,11 @@ extension TrackInteractorImpl {
             lyricsState: .loading
         )
 
+        // Every track starts a new epoch, one with no title or artist included: it has
+        // nothing to resolve, but the previous track's context must not outlive it.
+        let resolution = self.resolution
+        let epoch = resolution.begin()
+
         guard let title = info.title, let artist = info.artist else {
             return Just(loading).eraseToAnyPublisher()
         }
@@ -224,6 +258,7 @@ extension TrackInteractorImpl {
         let rawTrack = Track(title: title, artist: artist, duration: info.duration)
         let metadata = metadataService
         let lyrics = lyricsService
+        let updates = lyricsUpdates
         let clock = self.clock
         let aiConfigured = configService.appStyle.ai != nil
 
@@ -269,23 +304,95 @@ extension TrackInteractorImpl {
                     // empty-candidates fallback into it could store a
                     // loosely-matched LRCLIB row that then poisons every
                     // later play (#326).
-                    let result = await lyrics.fetchLyrics(
-                        candidates: candidates.isEmpty ? [rawTrack] : candidates)
-                    guard !Task.isCancelled else { return }
-
-                    let finalTitle = result.trackName.flatMap { $0.isEmpty ? nil : $0 } ?? title
-                    let finalArtist = result.artistName.flatMap { $0.isEmpty ? nil : $0 } ?? artist
-                    let content = lyrics.parseLyricsContent(from: result)
-
-                    try await emitter.send(
-                        TrackUpdate(
-                            title: finalTitle,
-                            artist: finalArtist,
-                            lyrics: content,
-                            lyricsState: content != nil ? .resolved : .notFound
-                        ))
+                    let lookup = candidates.isEmpty ? [rawTrack] : candidates
+                    resolution.attach(track: rawTrack, candidates: lookup, epoch: epoch)
+                    await Self.publishSettledLyrics(
+                        for: .init(epoch: epoch, track: rawTrack, candidates: lookup),
+                        resolution: resolution, lyrics: lyrics, updates: updates)
                 }
             )
             .eraseToAnyPublisher()
+    }
+}
+
+extension TrackInteractorImpl {
+    public func lyricsChoices() async -> LyricsChoices? {
+        guard let context = resolution.context else { return nil }
+        let listed = await lyricsService.lyricsChoices(for: context.track, candidates: context.candidates)
+        // The track may have changed while every source was being probed; the choices
+        // are for the one that was on screen when they were asked for.
+        return resolution.isCurrent(epoch: context.epoch) ? renderable(listed, resolution: context.epoch) : nil
+    }
+
+    // What cannot be shown is not offered: a script's `synced_lyrics` that is not LRC and
+    // comes with no plain text decodes fine, then parses to nothing, and picking it would
+    // store a result that leaves the screen empty on every later play. An unverified
+    // option is still offered; doubt about the match is not a parse failure.
+    private func renderable(_ choices: LyricsChoices, resolution: Int) -> LyricsChoices {
+        let lyrics = lyricsService
+        let kept = choices.options.enumerated().filter { lyrics.parseLyricsContent(from: $0.element.result) != nil }
+        return LyricsChoices(
+            options: kept.map(\.element),
+            selectedIndex: choices.selectedIndex.flatMap { chosen in kept.firstIndex { $0.offset == chosen } },
+            resolution: resolution)
+    }
+
+    public func select(_ option: LyricsOption, in choices: LyricsChoices) async {
+        let (resolution, lyrics, updates) = (self.resolution, lyricsService, lyricsUpdates)
+        await resolution.serialized {
+            // The menu that offered this option was made for one track; the track on screen
+            // by the time this runs may be another, and the pick belongs to the first.
+            guard let context = resolution.context, context.epoch == choices.resolution else { return }
+            guard lyrics.parseLyricsContent(from: option.result) != nil else { return }
+            guard await lyrics.select(option, for: context.track) else { return }
+            let update = Self.update(
+                for: option.result, title: context.track.title, artist: context.track.artist, lyrics: lyrics)
+            _ = resolution.publishChoice(epoch: context.epoch) { updates.send(update) }
+        }
+    }
+
+    public func resetSelection(in choices: LyricsChoices) async {
+        let (resolution, lyrics, updates) = (self.resolution, lyricsService, lyricsUpdates)
+        await resolution.serialized {
+            guard let context = resolution.context, context.epoch == choices.resolution else { return }
+            guard await lyrics.resetSelection(for: context.track) else { return }
+            // Moves the version first: a fetch already running for this track resolved
+            // against the pick that is gone, and must run again instead of publishing it.
+            guard resolution.forgetChoice(epoch: context.epoch) else { return }
+            await Self.publishSettledLyrics(for: context, resolution: resolution, lyrics: lyrics, updates: updates)
+        }
+    }
+
+    /// Fetches the lyrics for the context's track and publishes them, fetching again for
+    /// as long as a pick is stored or forgotten while the fetch runs — the pick is
+    /// consulted first, so the next run returns it. Publishing compares the epoch and the
+    /// choice version in the critical section that sends, so a stale answer never reaches
+    /// the screen; a track that has since changed ends the work without publishing.
+    private static func publishSettledLyrics(
+        for context: TrackResolutionState.Context, resolution: TrackResolutionState, lyrics: any LyricsUseCase,
+        updates: PassthroughSubject<TrackUpdate, Never>
+    ) async {
+        let version = resolution.choiceVersion
+        let result = await lyrics.fetchLyrics(for: context.track, candidates: context.candidates)
+        guard !Task.isCancelled else { return }
+        let update = Self.update(
+            for: result, title: context.track.title, artist: context.track.artist, lyrics: lyrics)
+        let publication = resolution.publish(epoch: context.epoch, expecting: version) { updates.send(update) }
+        guard publication == .outdated else { return }
+        await publishSettledLyrics(for: context, resolution: resolution, lyrics: lyrics, updates: updates)
+    }
+
+    /// The update a resolved result becomes. The raw title and artist stand in for
+    /// whatever the result leaves out.
+    private static func update(
+        for result: LyricsResult, title: String, artist: String, lyrics: any LyricsUseCase
+    ) -> TrackUpdate {
+        let content = lyrics.parseLyricsContent(from: result)
+        return TrackUpdate(
+            title: result.trackName.flatMap { $0.isEmpty ? nil : $0 } ?? title,
+            artist: result.artistName.flatMap { $0.isEmpty ? nil : $0 } ?? artist,
+            lyrics: content,
+            lyricsState: content != nil ? .resolved : .notFound
+        )
     }
 }

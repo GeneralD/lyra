@@ -141,7 +141,7 @@ Alternative paths: `~/.lyra/config.toml`, `$XDG_CONFIG_HOME/lyra/config.toml`
 
 The daemon watches the config directory for edits and re-validates on every save — no `lyra restart` needed to pick up a config file change. Saves are debounced briefly to coalesce rapid writes, then applied automatically. The watch arms even when no config file exists yet, so a config created after the daemon starts (via `lyra config init` or a manual save) is picked up without a restart, as long as its directory (`~/.config/lyra`) already exists.
 
-This now covers every visual element: config validation, the header and lyrics styling (fonts, colors, sizes, decode effect, and artwork all re-render live), the lyrics `[lyrics] fallback_command`/`timeout_ms` settings (re-read on every fallback invocation), the ripple and spectrum overlays (their styling and their `enabled` toggle both take effect live), the wallpaper source (swapping the video, changing playback mode, or removing it entirely all apply live without blacking out the overlay), the screen selection (`[screen]` selector and debounce), and `[occlusion_pause]` (toggling `enabled` or changing `threshold` takes effect on the next re-evaluation, and disabling it resumes rendering immediately). No `lyra restart` is required for any config edit.
+This now covers every visual element: config validation, the header and lyrics styling (fonts, colors, sizes, decode effect, and artwork all re-render live), the lyrics `[lyrics] fallback_command`/`timeout_ms` settings (re-read on every fallback invocation), the ripple and spectrum overlays (their styling and their `enabled` toggle both take effect live), the wallpaper source (swapping the video, changing playback mode, or removing it entirely all apply live without blacking out the overlay), the screen selection (`[screen]` selector and debounce), the `[menubar]` item (toggling `enabled` shows or hides it), and `[occlusion_pause]` (toggling `enabled` or changing `threshold` takes effect on the next re-evaluation, and disabling it resumes rendering immediately). No `lyra restart` is required for any config edit.
 
 If an edit breaks the config's required structure (invalid TOML/JSON, or bad values in the core text/wallpaper/spectrum sections), lyra keeps the last valid style in effect rather than falling back to defaults or crashing. Since a background daemon has no visible terminal to log an error to, a small amber "shattered" sphere appears in the corner of the overlay to flag that the last edit wasn't applied — fix the file and save again to clear it.
 
@@ -205,6 +205,14 @@ Opt-in. Pauses rendering (the display link, wallpaper playback, and the ripple/s
 |---|---|---|---|
 | `enabled` | boolean | `false` | Set to `true` to pause rendering once window coverage reaches `threshold` |
 | `threshold` | number | `0.9` | Fraction (0–1) of the selected screen's visible area that must be covered by other windows to trigger pause. Resumes once coverage drops to `threshold - 0.05` (hysteresis, avoids flicker at the boundary). Clamped to `0.1`–`1.0` |
+
+### `[menubar]`
+
+A menu bar item for choosing the lyrics of the track that is playing. Open it to see the lyrics choices lyra found (cached, LRCLIB exact and search matches, and results of your `[lyrics] fallback_command` script; duplicates are collapsed, and unverified results are capped at five each for LRCLIB and the script) and pick one; the pick is remembered for that song across restarts. **Reset to automatic** forgets it. Unverified candidates are marked `unverified`, and `timing may drift` means the synced timings run off the song's length.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean | `true` | Set to `false` to hide the menu bar item. Takes effect live |
 
 ### `[ripple]`
 
@@ -365,6 +373,29 @@ required because it is what the match validator below checks; a response with
 lyrics but no `track_name` would bypass validation entirely, so lyra rejects
 it.) `artist_name` is optional — when omitted or empty, the matched
 candidate's artist is used for display and caching.
+
+**Several results from one run.** A script that knows more than one version of
+a song can return them all, best first, in a `results` array instead of a single
+object. Each entry takes the same fields as above, plus two optional ones:
+`synced_lyrics` (LRC text; an entry needs either it or `plain_lyrics`) and
+`label`, a short name for telling the results apart ("Genius", "Live ver.").
+
+```json
+{"results": [
+  {"track_name": "...", "artist_name": "...", "plain_lyrics": "...", "label": "Genius"},
+  {"track_name": "...", "synced_lyrics": "[00:01.00] ...", "label": "Live ver."}
+]}
+```
+
+The single-object form above keeps working. Two additions apply to it as
+well: a `synced_lyrics` string, when present, is now used (previously it was
+ignored, so a script that already sent one will start showing timed lyrics),
+and `label` is read. Both are ignored when they have another type. An entry in
+`results` that is incomplete or has wrongly typed fields is dropped without
+discarding its neighbours (if none is usable, the top-level fields are read as before), and lyra reads at most the first 20 entries. Automatic resolution
+uses the first entry that passes the match validator; the rest are what a
+person choosing between lyrics is offered. The script still runs once per
+candidate, however many results it returns.
 
 A structurally wrong `[lyrics]` section (e.g. `fallback_command` as a plain
 string instead of an argv array) does not take down the rest of your config —

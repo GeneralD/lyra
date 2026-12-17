@@ -54,7 +54,7 @@ extension TrackHandlerImpl {
         @Dependency(\.lyricsUseCase) var lyricsUseCase
 
         let result = await lyricsUseCase.fetchLyrics(
-            candidates: candidates.isEmpty ? [track] : candidates
+            for: track, candidates: candidates.isEmpty ? [track] : candidates
         )
         let timedLines = lyricsUseCase.parseLyricsContent(from: result).flatMap { c -> [LyricLine]? in
             guard case .timed(let lines) = c else { return nil }

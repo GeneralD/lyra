@@ -12,6 +12,29 @@ public protocol TrackInteractor: Sendable {
     var decodeEffectConfig: DecodeEffect { get }
     var textLayout: TextLayout { get }
     var artworkStyle: ArtworkStyle { get }
+    /// Whether the menu bar item for choosing lyrics is shown. Follows the config live.
+    var menuBarStyle: MenuBarStyle { get }
+
+    /// What a person can pick between for the track on screen, and which they picked;
+    /// `nil` while no track is resolved yet. Costs a full probe of every lyrics source,
+    /// so call it when a person asks, not on every track change.
+    func lyricsChoices() async -> LyricsChoices?
+    /// Makes `option`, one of `choices`, the lyrics of the track those choices were listed
+    /// for, now and on every later play of it. The new lyrics arrive through
+    /// `trackChange`. Does nothing once another track is on screen.
+    func select(_ option: LyricsOption, in choices: LyricsChoices) async
+    /// Forgets the pick for the track `choices` were listed for so automatic resolution
+    /// decides again. The lyrics that result arrive through `trackChange`. Does nothing
+    /// once another track is on screen.
+    func resetSelection(in choices: LyricsChoices) async
+}
+
+extension TrackInteractor {
+    /// An interactor that does not read the config shows no menu bar item.
+    public var menuBarStyle: MenuBarStyle { .init(enabled: false) }
+    public func lyricsChoices() async -> LyricsChoices? { nil }
+    public func select(_ option: LyricsOption, in choices: LyricsChoices) async {}
+    public func resetSelection(in choices: LyricsChoices) async {}
 }
 
 public enum TrackInteractorKey: TestDependencyKey {

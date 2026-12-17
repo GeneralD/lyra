@@ -246,6 +246,20 @@ struct ConfigRepositoryTests {
             }
         }
 
+        @Test("the menu bar item is on by default and follows [menubar] enabled")
+        func menuBarStyle() {
+            let styles = [nil, ["enabled": false], ["enabled": true]].map { menubar -> MenuBarStyle in
+                let config = makeAppConfig(menubar: menubar)
+                return withDependencies {
+                    $0.configDataSource = StubConfigDataSource(
+                        loadResult: ConfigLoadResult(config: config, configDir: "/tmp"))
+                } operation: {
+                    ConfigRepositoryImpl().loadAppStyle().menuBar
+                }
+            }
+            #expect(styles.map(\.enabled) == [true, false, true])
+        }
+
         @Test("occlusion pause defaults to disabled with a 0.9 threshold when [occlusion_pause] is absent")
         func occlusionPauseDefaults() {
             let config = makeAppConfig()
@@ -602,7 +616,8 @@ private func makeAppConfig(
     ripple: [String: Any]? = nil,
     text: [String: Any]? = nil,
     spectrum: [String: Any]? = nil,
-    occlusionPause: [String: Any]? = nil
+    occlusionPause: [String: Any]? = nil,
+    menubar: [String: Any]? = nil
 ) -> AppConfig {
     var fields = [String: Any]()
     wallpaper.map { fields["wallpaper"] = $0 }
@@ -611,6 +626,7 @@ private func makeAppConfig(
     text.map { fields["text"] = $0 }
     spectrum.map { fields["spectrum"] = $0 }
     occlusionPause.map { fields["occlusion_pause"] = $0 }
+    menubar.map { fields["menubar"] = $0 }
     let data = try! JSONSerialization.data(withJSONObject: fields)
     return try! JSONDecoder().decode(AppConfig.self, from: data)
 }

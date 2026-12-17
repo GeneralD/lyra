@@ -66,6 +66,15 @@ struct TrackInteractorStyleTests {
         #expect(interactor.textLayout.decodeEffect.duration == 2.3)
     }
 
+    @Test("menuBarStyle exposes AppStyle.menuBar")
+    func menuBarStyleReturnsConfigValue() {
+        let off = makeInteractor(config: StubConfigUseCase(style: AppStyle(menuBar: MenuBarStyle(enabled: false))))
+        let on = makeInteractor(config: StubConfigUseCase(style: AppStyle(menuBar: MenuBarStyle(enabled: true))))
+
+        #expect(off.menuBarStyle.enabled == false)
+        #expect(on.menuBarStyle.enabled == true)
+    }
+
     @Test("artworkStyle exposes AppStyle.artwork")
     func artworkStyleReturnsConfigValue() {
         let artwork = ArtworkStyle(size: 128, opacity: 0.6)
