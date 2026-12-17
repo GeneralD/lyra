@@ -5,6 +5,9 @@ import AppKit
 final class SystemStatusBarSurface: StatusBarSurface {
     private var item: NSStatusItem?
 
+    /// Whether a status item is in the system status bar right now.
+    var isInstalled: Bool { item != nil }
+
     func install(menu: NSMenu) {
         guard item == nil else { return }
         let created = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
