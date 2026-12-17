@@ -183,8 +183,12 @@ extension MenuBarPresenter {
     }
 
     private static func length(of seconds: Double) -> String {
-        let whole = Int(seconds.rounded())
-        return "\(whole / 60):\(whole % 60 < 10 ? "0" : "")\(whole % 60)"
+        // Kept in `Double`: a length is external data, and `Int(_:)` traps on a finite
+        // value outside its range.
+        let whole = seconds.rounded()
+        let minutes = (whole / 60).rounded(.down)
+        let rest = whole.truncatingRemainder(dividingBy: 60)
+        return String(format: "%.0f:%02.0f", minutes, rest)
     }
 
     private static func source(of source: LyricsOption.Source) -> String {

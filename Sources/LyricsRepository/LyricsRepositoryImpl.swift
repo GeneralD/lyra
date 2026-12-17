@@ -560,9 +560,19 @@ extension LyricsRepositoryImpl {
     // collapses. Either way a label the first sighting lacked is taken from a later one.
     // The source and the verification stay those of the first sighting, which is where
     // the list ranks it.
+    //
+    // Two passes, because "same row" and "same text on another row" are not one relation:
+    // a cache copy that lost its timings matches its live row by id, and that row matches
+    // another by its text, but the copy matches the other only once it has its timings
+    // back. Folding by id first makes the second pass independent of the order the
+    // sources listed them in.
     private func unique(_ options: [LyricsOption]) -> [LyricsOption] {
+        collapsedByText(coalescedByRow(options))
+    }
+
+    private func coalescedByRow(_ options: [LyricsOption]) -> [LyricsOption] {
         options.reduce(into: [LyricsOption]()) { kept, option in
-            if let index = kept.firstIndex(where: { Self.sameLyrics($0.result, option.result) }) {
+            if let index = kept.firstIndex(where: { Self.variantIdentity(of: $0.result) == Self.variantIdentity(of: option.result) }) {
                 kept[index] = enriched(labeled(kept[index], from: option), by: option)
             } else if let index = kept.firstIndex(where: {
                 Self.identity(of: $0.result) == Self.identity(of: option.result)
@@ -571,6 +581,15 @@ extension LyricsRepositoryImpl {
             } else {
                 kept.append(option)
             }
+        }
+    }
+
+    private func collapsedByText(_ options: [LyricsOption]) -> [LyricsOption] {
+        options.reduce(into: [LyricsOption]()) { kept, option in
+            guard let index = kept.firstIndex(where: { Self.sameText($0.result, option.result) }) else {
+                return kept.append(option)
+            }
+            kept[index] = labeled(kept[index], from: option)
         }
     }
 
@@ -607,8 +626,16 @@ extension LyricsRepositoryImpl {
     // synced text is absent is never merged this way: plain text alone does not show the
     // timings agree.
     private static func sameLyrics(_ lhs: LyricsResult, _ rhs: LyricsResult) -> Bool {
-        variantIdentity(of: lhs) == variantIdentity(of: rhs)
-            || (isListed(lhs) && isListed(rhs) && hasSynced(lhs) && lhs.syncedLyrics == rhs.syncedLyrics)
+        variantIdentity(of: lhs) == variantIdentity(of: rhs) || sameText(lhs, rhs)
+    }
+
+    // Two different LRCLIB rows that say the same thing: the synced text and the plain
+    // text both agree. The plain text is part of it because synced text that parses to
+    // no timed line falls back to the plain text on screen, so equal garbage over
+    // different plain text is two choices.
+    private static func sameText(_ lhs: LyricsResult, _ rhs: LyricsResult) -> Bool {
+        isListed(lhs) && isListed(rhs) && hasSynced(lhs)
+            && lhs.syncedLyrics == rhs.syncedLyrics && lhs.plainLyrics == rhs.plainLyrics
     }
 
     private static func hasSynced(_ result: LyricsResult) -> Bool {

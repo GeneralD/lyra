@@ -221,6 +221,7 @@ struct MenuBarPresenterTests {
                 option("Song", artist: "A", synced: "[00:01.00] x", album: "Single", duration: 226),
                 option("Song", artist: "A", synced: "[00:02.00] y", album: nil, duration: 326.4),
                 option("Song", artist: "A", synced: "[00:03.00] z", album: "", duration: .nan),
+                option("Song", artist: "A", synced: "[00:04.00] v", album: "Huge", duration: 1e300),
                 option("Other", artist: "A", synced: "[00:01.00] x", album: "Ignored", duration: 100),
             ],
             selectedIndex: nil)
@@ -238,8 +239,11 @@ struct MenuBarPresenterTests {
                 "LRCLIB · synced · Single · 3:46",
                 "LRCLIB · synced · 5:26",
                 "LRCLIB · synced",
+                entries[3].detail,
                 "LRCLIB · synced",
             ])
+        // A length outside `Int`'s range must not trap the menu; it is formatted, not dropped.
+        #expect(entries[3].detail.hasPrefix("LRCLIB · synced · Huge · "))
     }
 
     @Test("with no track on screen the menu is idle")
