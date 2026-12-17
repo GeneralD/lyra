@@ -74,10 +74,13 @@ private final class CountingConfigInteractor: ConfigInteractor, @unchecked Senda
 
 private func option(
     _ name: String?, artist: String? = nil, synced: String? = nil, source: LyricsOption.Source = .lrclibExact,
-    verification: LyricsOption.Verification = .verified, drift: Bool = false, label: String? = nil
+    verification: LyricsOption.Verification = .verified, drift: Bool = false, label: String? = nil,
+    album: String? = nil, duration: Double? = nil
 ) -> LyricsOption {
     LyricsOption(
-        result: LyricsResult(trackName: name, artistName: artist, plainLyrics: "plain", syncedLyrics: synced),
+        result: LyricsResult(
+            trackName: name, artistName: artist, albumName: album, duration: duration, plainLyrics: "plain",
+            syncedLyrics: synced),
         source: source, verification: verification, timingMayDrift: drift, label: label,
         candidate: Track(title: "Candidate", artist: "Artist"))
 }
@@ -209,6 +212,34 @@ struct MenuBarPresenterTests {
         }
         #expect(entries.map(\.title) == ["My script", "Candidate"])
         #expect(entries.first?.detail == "script · plain")
+    }
+
+    @Test("rows that read the same are told apart by album and length; a row that is already unique is not")
+    func ambiguousRowsShowProvenance() async {
+        let choices = LyricsChoices(
+            options: [
+                option("Song", artist: "A", synced: "[00:01.00] x", album: "Single", duration: 226),
+                option("Song", artist: "A", synced: "[00:02.00] y", album: nil, duration: 326.4),
+                option("Song", artist: "A", synced: "[00:03.00] z", album: "", duration: .nan),
+                option("Other", artist: "A", synced: "[00:01.00] x", album: "Ignored", duration: 100),
+            ],
+            selectedIndex: nil)
+        let presenter = makePresenter(StubTrackInteractor(answers: [choices]))
+        presenter.start()
+        defer { presenter.stop() }
+        presenter.menuWillOpen()
+        await settle(presenter.$menu) { $0 != .loading }
+        guard case .choices(let entries, _) = presenter.menu else {
+            Issue.record("expected choices")
+            return
+        }
+        #expect(
+            entries.map(\.detail) == [
+                "LRCLIB · synced · Single · 3:46",
+                "LRCLIB · synced · 5:26",
+                "LRCLIB · synced",
+                "LRCLIB · synced",
+            ])
     }
 
     @Test("with no track on screen the menu is idle")

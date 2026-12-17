@@ -119,8 +119,7 @@ extension LyricsRepositoryImpl: LyricsRepository {
         guard let chosen = await choiceStore.read(title: track.title, artist: track.artist) else {
             return LyricsChoices(options: options)
         }
-        let identity = Self.variantIdentity(of: chosen)
-        if let index = options.firstIndex(where: { Self.variantIdentity(of: $0.result) == identity }) {
+        if let index = options.firstIndex(where: { Self.sameLyrics($0.result, chosen) }) {
             return LyricsChoices(options: options, selectedIndex: index)
         }
         // No source returns the pick any more (a script that changed, a catalog that
@@ -537,9 +536,8 @@ extension LyricsRepositoryImpl {
     // lyrics that some candidate did validate.
     private func ranked(_ options: [LyricsOption]) -> [LyricsOption] {
         let verified = unique(options.filter { $0.verification == .verified })
-        let seen = Set(verified.map { Self.variantIdentity(of: $0.result) })
         let unverified = unique(options.filter { $0.verification == .unverified })
-            .filter { !seen.contains(Self.variantIdentity(of: $0.result)) }
+            .filter { option in !verified.contains { Self.sameLyrics($0.result, option.result) } }
         let (script, lrclib) = (
             unverified.filter { $0.source == .customScript },
             unverified.filter { $0.source != .customScript }
@@ -564,9 +562,7 @@ extension LyricsRepositoryImpl {
     // the list ranks it.
     private func unique(_ options: [LyricsOption]) -> [LyricsOption] {
         options.reduce(into: [LyricsOption]()) { kept, option in
-            if let index = kept.firstIndex(where: {
-                Self.variantIdentity(of: $0.result) == Self.variantIdentity(of: option.result)
-            }) {
+            if let index = kept.firstIndex(where: { Self.sameLyrics($0.result, option.result) }) {
                 kept[index] = enriched(labeled(kept[index], from: option), by: option)
             } else if let index = kept.firstIndex(where: {
                 Self.identity(of: $0.result) == Self.identity(of: option.result)
@@ -602,6 +598,21 @@ extension LyricsRepositoryImpl {
     // An LRCLIB row, told by its positive id.
     private static func isListed(_ result: LyricsResult) -> Bool {
         result.id.map { $0 > 0 } ?? false
+    }
+
+    // Whether two results are the same choice for the person listening. An LRCLIB catalog
+    // often holds one song under several rows (a single, an album, a re-upload) whose
+    // lyrics and timings are identical; they differ only in the album or the length, which
+    // is nothing to choose between, so identical synced text is one choice. A row whose
+    // synced text is absent is never merged this way: plain text alone does not show the
+    // timings agree.
+    private static func sameLyrics(_ lhs: LyricsResult, _ rhs: LyricsResult) -> Bool {
+        variantIdentity(of: lhs) == variantIdentity(of: rhs)
+            || (isListed(lhs) && isListed(rhs) && hasSynced(lhs) && lhs.syncedLyrics == rhs.syncedLyrics)
+    }
+
+    private static func hasSynced(_ result: LyricsResult) -> Bool {
+        result.syncedLyrics.map { !$0.isEmpty } ?? false
     }
 
     // LRCLIB rows are identified by id; a script's results carry none, so they are told
