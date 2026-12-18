@@ -455,12 +455,20 @@ a starting point to copy and edit, not part of lyra, and it needs lyra
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/GeneralD/lyra-lyrics-scripts/HEAD/install.sh)"
 ```
 
-The installer copies the scripts into `$XDG_CONFIG_HOME/lyra/scripts` when
-that variable is set, otherwise into `~/.config/lyra/scripts` (never over a
-file you already have), and prints the `[lyrics]` settings to add. If lyra
-loads your config from the legacy `~/.lyra` directory, run the installer
-with `LYRA_CONFIG_DIR="$HOME/.lyra"` in its environment so the scripts land
-where `$LYRA_CONFIG_DIR` expands.
+By default the installer copies the scripts into `~/.config/lyra/scripts`, or
+into `$XDG_CONFIG_HOME/lyra/scripts` when that variable is set in your shell.
+It adds only the files you lack, never touching one you already have, and
+prints the `[lyrics]` settings to add.
+
+The scripts have to land in the directory lyra loads its config from, because
+that is where `$LYRA_CONFIG_DIR` expands. When lyra loads it from somewhere
+else (the legacy `~/.lyra` directory, or a different `XDG_CONFIG_HOME` in the
+launchd service than in your shell), set `LYRA_CONFIG_DIR` to that directory
+for the installer, for example:
+
+```sh
+LYRA_CONFIG_DIR="$HOME/.lyra" /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/GeneralD/lyra-lyrics-scripts/HEAD/install.sh)"
+```
 
 ### `[developer]` — diagnostic toggles (optional)
 
